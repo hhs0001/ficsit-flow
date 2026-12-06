@@ -49,8 +49,8 @@ function formatWarmUp(sec: number): string {
 
 // Distinct high-contrast color palettes per physical main line (#1, #2, #3...)
 // so parallel belts and parallel water pipes crossing each other NEVER visually blend!
-const SOLID_LANE_PALETTE = ['#f59e0b', '#fb7185', '#a3e635', '#e879f9', '#fb923c', '#facc15'];
-const FLUID_LANE_PALETTE = ['#22d3ee', '#60a5fa', '#2dd4bf', '#a78bfa', '#38bdf8', '#818cf8'];
+const SOLID_LANE_PALETTE = ['#f59e0b', '#fb7185', '#eab308', '#e879f9', '#fb923c', '#a3e635'];
+const FLUID_LANE_PALETTE = ['#22d3ee', '#818cf8', '#34d399', '#c084fc', '#38bdf8', '#60a5fa'];
 
 function getLaneStrokeColor(
   isFluid: boolean,
@@ -193,7 +193,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
     const pad = 48;
     const scaleX = (rect.width - pad * 2) / macroLayout.width;
     const scaleY = (rect.height - pad * 2) / macroLayout.height;
-    const scale = Math.max(0.25, Math.min(1.15, Math.min(scaleX, scaleY)));
+    const scale = Math.max(0.1, Math.min(1.15, Math.min(scaleX, scaleY)));
     const x = (rect.width - macroLayout.width * scale) / 2;
     const y = Math.max(24, (rect.height - macroLayout.height * scale) / 2);
     setTransform({ x, y, scale });
@@ -213,7 +213,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
     const my = e.clientY - rect.top;
     const factor = e.deltaY < 0 ? 1.12 : 0.89;
     setTransform((prev) => {
-      const nextScale = Math.max(0.2, Math.min(2.4, prev.scale * factor));
+      const nextScale = Math.max(0.08, Math.min(2.4, prev.scale * factor));
       const ratio = nextScale / prev.scale;
       return {
         scale: nextScale,
@@ -511,7 +511,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
               {Math.round(transform.scale * 100)}%
             </span>
             <button
-              onClick={() => setTransform((p) => ({ ...p, scale: Math.max(0.2, p.scale * 0.85) }))}
+              onClick={() => setTransform((p) => ({ ...p, scale: Math.max(0.08, p.scale * 0.85) }))}
               className="p-1.5 rounded text-slate-300 hover:bg-slate-800 cursor-pointer"
               title="Zoom -"
             >
@@ -1043,7 +1043,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                     return (
                       <g
                         key={`in-lane-hdr-${idx}`}
-                        transform={`translate(${lane.x}, ${mf.headerHeight + 2})`}
+                        transform={`translate(${lane.x}, ${mf.headerHeight + 4})`}
                         opacity={dimmed ? 0.14 : 1}
                         onMouseEnter={() => {
                           setHoveredLaneKey(laneKey);
@@ -1059,17 +1059,17 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                           {`${t(it?.name, locale)} — ${isFluid ? `Cano #${lane.laneNumber} (Mk.${lane.mk})` : `Esteira #${lane.laneNumber} (Mk.${lane.mk})`}: ${lane.ratePerMin}${isFluid ? ' m³/min' : '/min'}`}
                         </title>
                         <rect
-                          x={-26}
-                          y={-1}
-                          width={52}
+                          x={-25}
+                          y={0}
+                          width={50}
                           height={17}
                           rx={isFluid ? 8.5 : 4}
                           fill="#0b1118"
                           stroke={isHi ? '#ffffff' : strokeC}
-                          strokeWidth={isHi ? 2 : 1.4}
+                          strokeWidth={isHi ? 2 : 1.5}
                         />
                         <text
-                          y={7.5}
+                          y={8.5}
                           textAnchor="middle"
                           dominantBaseline="central"
                           fill={strokeC}
@@ -1103,27 +1103,45 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                       const visible = isVisibleByLayer(seg.form);
                       const it = GAME_DATA.items[seg.itemId];
                       const isFluid = seg.form !== 'solid';
-                      const laneKey =
-                        seg.laneNumber !== undefined ? `${seg.itemId}:${seg.laneNumber}` : null;
+                      const segSourceLanes =
+                        seg.sourceLanes && seg.sourceLanes.length > 0
+                          ? seg.sourceLanes
+                          : seg.laneNumber !== undefined
+                          ? [seg.laneNumber]
+                          : [];
+                      const matchesHoveredLane =
+                        hoveredLaneKey !== null &&
+                        segSourceLanes.some((ln) => `${seg.itemId}:${ln}` === hoveredLaneKey);
                       const isHi =
-                        (hoveredLaneKey !== null && laneKey === hoveredLaneKey) ||
+                        matchesHoveredLane ||
                         (hoveredLaneKey === null && highlightedItemId === seg.itemId);
                       const dimmed =
                         !visible ||
-                        (hoveredLaneKey !== null && laneKey !== hoveredLaneKey) ||
+                        (hoveredLaneKey !== null && !matchesHoveredLane) ||
                         (hoveredLaneKey === null &&
                           highlightedItemId !== null &&
                           highlightedItemId !== seg.itemId);
 
+                      const laneColors = segSourceLanes.map((ln) =>
+                        getLaneStrokeColor(
+                          isFluid,
+                          ln,
+                          it?.color || '#34d399',
+                          seg.itemId,
+                          seg.utilization
+                        )
+                      );
                       const strokeCol = isHi
                         ? '#fef08a'
-                        : getLaneStrokeColor(
+                        : laneColors[0] ??
+                          getLaneStrokeColor(
                             isFluid,
                             seg.laneNumber,
                             it?.color || '#34d399',
                             seg.itemId,
                             seg.utilization
                           );
+                      const secondCol = laneColors.length > 1 ? laneColors[1] : null;
 
                       // Find vertical spine X positions that this horizontal segment crosses (from OTHER lines!)
                       const isHorizontal = Math.abs(seg.y1 - seg.y2) < 1;
@@ -1181,6 +1199,10 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                       const arrowX = seg.x1 + dx * 0.62;
                       const arrowY = seg.y1 + dy * 0.62;
 
+                      const laneKey =
+                        seg.laneNumber !== undefined ? `${seg.itemId}:${seg.laneNumber}` : null;
+                      const busPillW = seg.showMkBadge ? (secondCol ? 68 : 60) : 40;
+                      const busPillH = 18;
                       return (
                         <g
                           key={seg.id}
@@ -1223,6 +1245,19 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                             strokeLinecap="round"
                             strokeLinejoin="round"
                           />
+                          {/* Dual-color secondary dashed overlay when a line carries 2 merged source lanes! */}
+                          {secondCol && !isHi && (
+                            <path
+                              d={pathD}
+                              fill="none"
+                              stroke={secondCol}
+                              strokeWidth={isFluid ? 2.7 : 2.9}
+                              strokeDasharray={isFluid ? '3 8' : '6 6'}
+                              strokeDashoffset={isFluid ? 4 : 6}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          )}
 
                           {/* Directional Flow Chevron */}
                           {showArrow && (
@@ -1261,24 +1296,44 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                             </g>
                           )}
 
-                          {/* Flow rate & directional arrow on horizontal bus segments */}
+                          {/* Flow rate pill on horizontal bus (with dual-color stripes when fed by 2 merged lanes!) */}
                           {isHorizontalBus && (
                             <g transform={`translate(${midX}, ${midY})`}>
                               <rect
-                                x={seg.showMkBadge ? -30 : -20}
-                                y={-8.5}
-                                width={seg.showMkBadge ? 60 : 40}
-                                height={17}
+                                x={-busPillW / 2}
+                                y={-busPillH / 2}
+                                width={busPillW}
+                                height={busPillH}
                                 rx={4}
                                 fill="#0b1118"
                                 stroke={seg.showMkBadge ? strokeCol : '#1e293b'}
                                 strokeWidth={0.9}
                               />
+                              {secondCol && seg.showMkBadge && (
+                                <>
+                                  <rect
+                                    x={-busPillW / 2 + 1}
+                                    y={-busPillH / 2 + 1}
+                                    width={4}
+                                    height={busPillH - 2}
+                                    rx={2}
+                                    fill={strokeCol}
+                                  />
+                                  <rect
+                                    x={busPillW / 2 - 5}
+                                    y={-busPillH / 2 + 1}
+                                    width={4}
+                                    height={busPillH - 2}
+                                    rx={2}
+                                    fill={secondCol}
+                                  />
+                                </>
+                              )}
                               <text
                                 textAnchor="middle"
                                 dominantBaseline="central"
                                 fill="#e2e8f0"
-                                fontSize={8.5}
+                                fontSize={8.3}
                                 fontFamily="JetBrains Mono, monospace"
                                 fontWeight={600}
                               >
@@ -1293,41 +1348,57 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                     });
                   })()}
 
-                  {/* Clear High-Contrast DIV (Divisor), UNI (Unificador), BAL (Load Balancer) for BOTH Belts & Pipes! */}
+                  {/* Clear High-Contrast DIV / UNI / BAL Badges with Dual-Color Stripes where 2 lines combine! */}
                   {mf.junctions.map((j) => {
                     const visible = isVisibleByLayer(j.form);
                     const it = GAME_DATA.items[j.itemId];
-                    const isHi = highlightedItemId === j.itemId;
-                    const dimmed =
-                      !visible || (highlightedItemId !== null && highlightedItemId !== j.itemId);
                     const isPipeSplit = j.kind === 'pipe-splitter';
                     const isPipeMerge = j.kind === 'pipe-merger';
                     const isPipe = isPipeSplit || isPipeMerge;
+                    const isFluid = j.form !== 'solid';
                     const isBalancer = j.kind === 'balancer';
                     const isMerger = j.kind === 'merger' || isPipeMerge;
                     const isSpineNode = j.role === 'spine-split' || j.role === 'spine-merge';
 
+                    const jLanes = j.laneNumbers ?? [];
+                    const matchesHoveredLane =
+                      hoveredLaneKey !== null &&
+                      jLanes.some((ln) => `${j.itemId}:${ln}` === hoveredLaneKey);
+                    const isHi =
+                      matchesHoveredLane ||
+                      (hoveredLaneKey === null && highlightedItemId === j.itemId);
+                    const dimmed =
+                      !visible ||
+                      (hoveredLaneKey !== null && !matchesHoveredLane) ||
+                      (hoveredLaneKey === null &&
+                        highlightedItemId !== null &&
+                        highlightedItemId !== j.itemId);
+
+                    const jColors = jLanes.map((ln) =>
+                      getLaneStrokeColor(isFluid, ln, it?.color || '#38bdf8', j.itemId)
+                    );
+                    const primaryLaneColor = jColors[0];
+                    const secondaryLaneColor = jColors.length > 1 ? jColors[1] : null;
+                    const isDualColor = Boolean(primaryLaneColor && secondaryLaneColor);
+
                     const accent = isHi
                       ? '#fde047'
-                      : isPipeMerge
-                      ? '#22d3ee'
-                      : isPipeSplit
-                      ? '#38bdf8'
                       : isBalancer
                       ? '#c084fc'
-                      : isMerger
-                      ? '#10b981'
-                      : '#f59e0b';
+                      : primaryLaneColor ||
+                        (isPipeMerge
+                          ? '#22d3ee'
+                          : isPipeSplit
+                          ? '#38bdf8'
+                          : isMerger
+                          ? '#10b981'
+                          : '#f59e0b');
 
-                    const fillBg = isPipeMerge
-                      ? '#083344'
-                      : isPipeSplit
-                      ? '#0c2d48'
-                      : isBalancer
+                    const fillBg = isBalancer
                       ? '#3b0764'
-                      : isMerger
-                      ? '#064e3b'
-                      : '#451a03';
+                      : isPipe
+                      ? '#0a1f30'
+                      : '#141a24';
 
                     const shortCode = isBalancer
                       ? j.splitRatioLabel || 'BAL'
@@ -1339,44 +1410,117 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                       ? 'DIV'
                       : 'SPL';
 
-                    const badgeW = isSpineNode || isBalancer ? 30 : 26;
-                    const badgeH = isSpineNode || isBalancer ? 18 : 16;
+                    const badgeW = isDualColor ? 38 : isSpineNode || isBalancer ? 32 : 28;
+                    const badgeH = isDualColor ? 20 : isSpineNode || isBalancer ? 18 : 16;
+                    const rx = isPipe ? badgeH / 2 : 4;
+                    const clipId = `clip-${mf.nodeId.replace(/[^a-zA-Z0-9]/g, '')}-${j.id}`;
 
                     return (
                       <g
                         key={j.id}
                         transform={`translate(${j.x}, ${j.y})`}
                         opacity={dimmed ? 0.14 : 1}
-                        onMouseEnter={() => setHighlightedItemId(j.itemId)}
-                        onMouseLeave={() => setHighlightedItemId(null)}
+                        onMouseEnter={() => {
+                          if (jLanes.length === 1) setHoveredLaneKey(`${j.itemId}:${jLanes[0]}`);
+                          setHighlightedItemId(j.itemId);
+                        }}
+                        onMouseLeave={() => {
+                          setHoveredLaneKey(null);
+                          setHighlightedItemId(null);
+                        }}
                         className="cursor-pointer"
                       >
                         <title>
                           {isPipeMerge
-                            ? `${isPt ? 'UNIFICADOR DE CANO (Junção)' : 'PIPE COMBINER'} — ${t(it?.name, locale)}: ${j.inRate} + ${j.branchRate} → ${j.outRate} m³/min`
+                            ? `${isPt ? 'UNIFICADOR DE CANO' : 'PIPE COMBINER'} (#${jLanes.join(' + #')}) — ${t(it?.name, locale)}: ${j.inRate} + ${j.branchRate} → ${j.outRate} m³/min`
                             : isPipeSplit
-                            ? `${isPt ? 'DIVISOR DE CANO (Junção)' : 'PIPE DIVIDER'} — ${t(it?.name, locale)}: ${j.inRate} → ${j.branchRate} + ${j.outRate} m³/min`
+                            ? `${isPt ? 'DIVISOR DE CANO' : 'PIPE DIVIDER'} — ${t(it?.name, locale)}: ${j.inRate} → ${j.branchRate} + ${j.outRate} m³/min`
                             : isMerger
-                            ? `${isPt ? 'UNIFICADOR (Merger)' : 'MERGER'} — ${t(it?.name, locale)}: ${j.inRate} + ${j.branchRate} → ${j.outRate}/min`
+                            ? `${isPt ? 'UNIFICADOR (Merger)' : 'MERGER'} (#${jLanes.join(' + #')}) — ${t(it?.name, locale)}: ${j.inRate} + ${j.branchRate} → ${j.outRate}/min`
                             : isBalancer
                             ? `LOAD BALANCER (${j.splitRatioLabel}) — ${t(it?.name, locale)}: ${j.inRate} → ${j.branchRate}/min cada saída`
                             : `${isPt ? 'DIVISOR (Splitter)' : 'SPLITTER'} — ${t(it?.name, locale)}: ${j.inRate} → ${j.branchRate} + ${j.outRate}`}
                         </title>
+
+                        {isDualColor && (
+                          <defs>
+                            <clipPath id={clipId}>
+                              <rect
+                                x={-badgeW / 2}
+                                y={-badgeH / 2}
+                                width={badgeW}
+                                height={badgeH}
+                                rx={rx}
+                              />
+                            </clipPath>
+                          </defs>
+                        )}
+
+                        {/* Base pill */}
                         <rect
                           x={-badgeW / 2}
                           y={-badgeH / 2}
                           width={badgeW}
                           height={badgeH}
-                          rx={isPipe ? badgeH / 2 : 4}
+                          rx={rx}
                           fill={fillBg}
-                          stroke={accent}
-                          strokeWidth={isSpineNode || isBalancer ? 2 : 1.6}
+                          stroke={isDualColor ? '#ffffff' : accent}
+                          strokeWidth={isSpineNode || isBalancer || isDualColor ? 1.8 : 1.5}
                         />
+
+                        {/* Dual-color combined bands (top/bottom + side stripes of the 2 merged lanes!) */}
+                        {isDualColor && primaryLaneColor && secondaryLaneColor && (
+                          <g clipPath={`url(#${clipId})`}>
+                            {/* Left stripe = Lane A, Right stripe = Lane B */}
+                            <rect
+                              x={-badgeW / 2}
+                              y={-badgeH / 2}
+                              width={6}
+                              height={badgeH}
+                              fill={primaryLaneColor}
+                            />
+                            <rect
+                              x={badgeW / 2 - 6}
+                              y={-badgeH / 2}
+                              width={6}
+                              height={badgeH}
+                              fill={secondaryLaneColor}
+                            />
+                            {/* Top bar = Lane A, Bottom bar = Lane B */}
+                            <rect
+                              x={-badgeW / 2}
+                              y={-badgeH / 2}
+                              width={badgeW}
+                              height={3}
+                              fill={primaryLaneColor}
+                            />
+                            <rect
+                              x={-badgeW / 2}
+                              y={badgeH / 2 - 3}
+                              width={badgeW}
+                              height={3}
+                              fill={secondaryLaneColor}
+                            />
+                          </g>
+                        )}
+
+                        {/* Single-color side accent for DIV badges so you see which lane owns it */}
+                        {!isDualColor && primaryLaneColor && !isBalancer && (
+                          <rect
+                            x={-badgeW / 2 + 1}
+                            y={-badgeH / 2 + 2}
+                            width={3}
+                            height={badgeH - 4}
+                            rx={1.5}
+                            fill={primaryLaneColor}
+                          />
+                        )}
+
                         <text
                           textAnchor="middle"
                           dominantBaseline="central"
                           fill="#ffffff"
-                          fontSize={8}
+                          fontSize={7.8}
                           fontFamily="JetBrains Mono, monospace"
                           fontWeight={800}
                         >

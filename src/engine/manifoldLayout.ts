@@ -18,6 +18,8 @@ export interface ManifoldSegment {
   form: ItemForm;
   /** Physical spine line number (1, 2, 3...) for per-line color & hover tracing */
   laneNumber?: number;
+  /** When fed by a Merger (UNI), holds all contributing source lane numbers (e.g. [1, 2]) */
+  sourceLanes?: number[];
   x1: number;
   y1: number;
   x2: number;
@@ -35,6 +37,8 @@ export interface ManifoldJunctionNode {
   kind: 'splitter' | 'merger' | 'pipe-splitter' | 'pipe-merger' | 'balancer';
   role?: 'row' | 'spine-split' | 'spine-merge' | 'balancer-tree';
   splitRatioLabel?: string; // e.g., '1:2', '1:3'
+  /** Physical lane numbers entering/passing through this junction (1 for DIV, 2+ for UNI!) */
+  laneNumbers?: number[];
   itemId: string;
   form: ItemForm;
   x: number;
@@ -389,7 +393,7 @@ export function buildManifoldLayout(
   let mergerCount = 0;
   let pipeJunctionCount = 0;
 
-  let currentY = HEADER_HEIGHT + 16;
+  let currentY = HEADER_HEIGHT + 34;
   let machineIdx = 0;
 
   // Extra vertical headroom above each row when rendering a Load Balancer splitter tree
@@ -490,11 +494,13 @@ export function buildManifoldLayout(
 
       let rowEntryX = PADDING_X;
       let rowLaneNumber: number | undefined = undefined;
+      let rowSourceLanes: number[] | undefined = undefined;
 
       if (feedingLanes.length === 1) {
         const fl = feedingLanes[0];
         rowEntryX = fl.lane.x;
         rowLaneNumber = fl.lane.laneNumber;
+        rowSourceLanes = [fl.lane.laneNumber];
         const list = inputLaneRowTapY.get(fl.laneIdx) ?? [];
         list.push({ rowIdx: rIdx, y: channelY, rate: fl.alloc!.ratePerMin });
         inputLaneRowTapY.set(fl.laneIdx, list);
@@ -503,6 +509,7 @@ export function buildManifoldLayout(
         const mergeX = maxSpineX + (form === 'solid' ? 24 : 44);
         rowEntryX = mergeX;
         rowLaneNumber = feedingLanes[0].lane.laneNumber;
+        rowSourceLanes = feedingLanes.map((fl) => fl.lane.laneNumber);
         const kind = form === 'solid' ? 'merger' : 'pipe-merger';
         if (kind === 'merger') mergerCount++;
         else pipeJunctionCount++;
@@ -516,6 +523,7 @@ export function buildManifoldLayout(
           id: `j_${juncId++}`,
           kind,
           role: 'spine-merge',
+          laneNumbers: rowSourceLanes,
           itemId: inp.itemId,
           form,
           x: mergeX,
@@ -711,6 +719,7 @@ export function buildManifoldLayout(
           itemId: inp.itemId,
           form,
           laneNumber: rowLaneNumber,
+          sourceLanes: rowSourceLanes,
           x1: prevX,
           y1: channelY,
           x2: port.x,
@@ -735,6 +744,7 @@ export function buildManifoldLayout(
             id: `j_${juncId++}`,
             kind,
             role: 'row',
+            laneNumbers: rowSourceLanes,
             itemId: inp.itemId,
             form,
             x: port.x,
@@ -757,6 +767,7 @@ export function buildManifoldLayout(
           itemId: inp.itemId,
           form,
           laneNumber: rowLaneNumber,
+          sourceLanes: rowSourceLanes,
           x1: port.x,
           y1: channelY,
           x2: port.x,
@@ -876,7 +887,8 @@ export function buildManifoldLayout(
     if (taps.length === 0) return;
 
     let rem = lane.ratePerMin;
-    let prevY = HEADER_HEIGHT;
+    // Start strictly BELOW the top spine header pill so the vertical line never cuts through the pill text!
+    let prevY = HEADER_HEIGHT + 21;
 
     for (let tIdx = 0; tIdx < taps.length; tIdx++) {
       const tap = taps[tIdx];
@@ -911,6 +923,7 @@ export function buildManifoldLayout(
           id: `j_${juncId++}`,
           kind,
           role: 'spine-split',
+          laneNumbers: [lane.laneNumber],
           itemId: lane.itemId,
           form: lane.form,
           x: lane.x,
