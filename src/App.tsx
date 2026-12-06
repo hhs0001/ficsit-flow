@@ -1,0 +1,82 @@
+import React, { useEffect, useState } from 'react';
+import { solveFactory } from './engine/solver';
+import { usePlannerStore } from './store/usePlannerStore';
+import { TopBar } from './components/TopBar';
+import { LeftSidebar } from './components/LeftSidebar';
+import { HybridCanvas } from './components/HybridCanvas';
+import { ProgressionPanel } from './components/ProgressionPanel';
+import { PhaseGuidePanel } from './components/PhaseGuidePanel';
+import { FootprintBomPanel } from './components/FootprintBomPanel';
+import { ComparePanel } from './components/ComparePanel';
+import { QuickAddModal } from './components/QuickAddModal';
+
+export const App: React.FC = () => {
+  const {
+    activeTab,
+    profile,
+    factories,
+    activeFactoryId,
+    solveResults,
+    setSolveResult,
+  } = usePlannerStore();
+
+  const [solving, setSolving] = useState(false);
+
+  const activeFactory = factories.find((f) => f.id === activeFactoryId) ?? factories[0];
+  const activeSolveResult = solveResults[activeFactory.id];
+
+  // Solve active factory (and refresh other factories for global power & cross-factory exports)
+  useEffect(() => {
+    let cancelled = false;
+    setSolving(true);
+
+    (async () => {
+      try {
+        const res = await solveFactory(activeFactory, profile);
+        if (!cancelled) {
+          setSolveResult(activeFactory.id, res);
+        }
+        // Background-solve any other factories that don't have a result yet
+        for (const fac of factories) {
+          if (cancelled || fac.id === activeFactory.id) continue;
+          if (!solveResults[fac.id]) {
+            const other = await solveFactory(fac, profile);
+            if (!cancelled) setSolveResult(fac.id, other);
+          }
+        }
+      } catch (err) {
+        console.error('Solver error:', err);
+      } finally {
+        if (!cancelled) setSolving(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeFactory, profile]);
+
+  return (
+    <div className="h-screen w-screen flex flex-col bg-[#0b0f14] text-slate-100 overflow-hidden">
+      <TopBar />
+
+      <main className="flex-1 flex overflow-hidden">
+        {activeTab === 'diagram' && (
+          <>
+            <LeftSidebar solveResult={activeSolveResult} solving={solving} />
+            <HybridCanvas solveResult={activeSolveResult} />
+          </>
+        )}
+        {activeTab === 'progression' && <ProgressionPanel solveResult={activeSolveResult} />}
+        {activeTab === 'guide' && <PhaseGuidePanel />}
+        {activeTab === 'footprint' && <FootprintBomPanel solveResult={activeSolveResult} />}
+        {activeTab === 'compare' && <ComparePanel />}
+      </main>
+
+      <QuickAddModal />
+    </div>
+  );
+};
+
+export default App;

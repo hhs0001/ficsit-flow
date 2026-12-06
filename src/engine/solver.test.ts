@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest';
+import { createProfileForPhase } from '../data/gameData';
+import { solveFactory, translateResourceNodes } from './solver';
+import type { FactoryConfig } from '../types/game';
+
+function baseConfig(partial: Partial<FactoryConfig> = {}): FactoryConfig {
+  return {
+    id: 'test-factory',
+    name: 'Test Factory',
+    targets: [],
+    resourceLimits: [],
+    externalInputs: [],
+    objective: 'resources',
+    autoUnderclock: true,
+    manifoldStyle: 'manifold',
+    clockOverrides: {},
+    somersloopOverrides: {},
+    builtChecklist: {},
+    ...partial,
+  };
+}
+
+describe('HiGHS Production Solver', () => {
+  it('solves 1200 MW Coal Power (16x Coal Generator) with Belt Mk.2 and Pipe Mk.1', async () => {
+    const profile = { ...createProfileForPhase(2), maxBeltMk: 2 as const, maxPipeMk: 1 as const };
+    const config = baseConfig({
+      targets: [
+        {
+          id: 't1',
+          kind: 'power',
+          itemId: 'Desc_Coal_C',
+          powerRecipeId: 'Power_Build_GeneratorCoal_C_Desc_Coal_C',
+          mode: 'exact',
+          ratePerMin: 1200,
+        },
+      ],
+    });
+
+    const res = await solveFactory(config, profile);
+    expect(res.status).toBe('optimal');
+    expect(res.totalPowerProductionMW).toBeCloseTo(1200, 1);
+    expect(res.nodes).toHaveLength(1);
+    expect(res.nodes[0].machineCount).toBe(16);
+
+    const coal = res.rawResources.find((r) => r.itemId === 'Desc_Coal_C');
+    const water = res.rawResources.find((r) => r.itemId === 'Desc_Water_C');
+    expect(coal?.ratePerMin).toBeCloseTo(240, 1);
+    expect(water?.ratePerMin).toBeCloseTo(720, 1);
+
+    // 240 Coal / 120 (Belt Mk.2) = 2 parallel belts; 720 Water / 300 (Pipe Mk.1) = 3 parallel pipes
+    const coalEdge = res.edges.find((e) => e.itemId === 'Desc_Coal_C');
+    const waterEdge = res.edges.find((e) => e.itemId === 'Desc_Water_C');
+    expect(coalEdge?.parallelLines).toBe(2);
+    expect(waterEdge?.parallelLines).toBe(3);
+    expect(res.warnings.some((w) => w.code === 'PIPE_SPLIT_REQUIRED')).toBe(true);
+  });
+
+  it('maximizes Steel Beam production given limited Iron and Coal', async () => {
+    const profile = createProfileForPhase(2);
+    const config = baseConfig({
+      targets: [
+        {
+          id: 't1',
+          kind: 'item',
+          itemId: 'Desc_SteelPlate_C',
+          mode: 'maximize',
+          ratePerMin: 1,
+        },
+      ],
+      resourceLimits: [
+        { itemId: 'Desc_OreIron_C', maxPerMin: 180 },
+        { itemId: 'Desc_Coal_C', maxPerMin: 180 },
+      ],
+    });
+
+    const res = await solveFactory(config, profile);
+    expect(res.status).toBe('optimal');
+    // Standard Steel Ingot: 45 Iron + 45 Coal -> 45 Steel Ingot. 180 of each -> 180 Steel Ingot -> 45 Steel Beam/min!
+    const beam = res.finalOutputs.find((o) => o.itemId === 'Desc_SteelPlate_C');
+    expect(beam?.ratePerMin).toBeCloseTo(45, 1);
+  });
+
+  it('respects unlocked alternate recipes (Cast Screw removes Iron Rod step)', async () => {
+    const baseProfile = createProfileForPhase(1);
+    const withCastScrew = {
+      ...baseProfile,
+      unlockedAlternates: ['Recipe_Alternate_Screw_C'],
+    };
+
+    const config = baseConfig({
+      targets: [
+        { id: 't1', kind: 'item', itemId: 'Desc_IronScrew_C', mode: 'exact', ratePerMin: 200 },
+      ],
+      objective: 'machines',
+    });
+
+    const resDefault = await solveFactory(config, baseProfile);
+    const resAlt = await solveFactory(config, withCastScrew);
+
+    expect(resDefault.status).toBe('optimal');
+    expect(resAlt.status).toBe('optimal');
+    expect(resAlt.nodes.some((n) => n.recipeId === 'Recipe_Alternate_Screw_C')).toBe(true);
+    expect(resAlt.totalMachines).toBeLessThan(resDefault.totalMachines);
+  });
+
+  it('handles cyclic Water recycling in Aluminum production and emits VIP_JUNCTION_NEEDED', async () => {
+    const profile = createProfileForPhase(4);
+    const config = baseConfig({
+      targets: [
+        {
+          id: 't1',
+          kind: 'item',
+          itemId: 'Desc_AluminumPlate_C',
+          mode: 'exact',
+          ratePerMin: 120,
+        },
+      ],
+    });
+
+    const res = await solveFactory(config, profile);
+    expect(res.status).toBe('optimal');
+    expect(res.nodes.length).toBeGreaterThan(2);
+    expect(res.warnings.some((w) => w.code === 'VIP_JUNCTION_NEEDED')).toBe(true);
+  });
+
+  it('translates raw ore rates into practical Miner node options', () => {
+    const opts = translateResourceNodes('Desc_OreIron_C', 480, 2, 4, true);
+    expect(opts.length).toBeGreaterThan(0);
+    // Miner Mk.2 Pure @ 100% = 240/m -> 2x Pure nodes
+    expect(opts[0].purity).toBe('pure');
+    expect(opts[0].nodeCount).toBe(2);
+  });
+});

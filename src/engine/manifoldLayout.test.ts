@@ -1,0 +1,77 @@
+import { describe, expect, it } from 'vitest';
+import { createProfileForPhase } from '../data/gameData';
+import { solveFactory } from './solver';
+import { buildManifoldLayout, computeOptimalRowPartition } from './manifoldLayout';
+import { calculateFactoryFootprintAndBom } from './footprint';
+import { computeMacroLayout } from './macroLayout';
+import type { FactoryConfig } from '../types/game';
+
+describe('Smart Manifold Layout & Footprint Engine', () => {
+  it('chunks 16x Coal Generators cleanly into [6, 6, 4] for Pipe Mk.1 + Belt Mk.2 with zero overlapping lanes', async () => {
+    const profile = { ...createProfileForPhase(2), maxBeltMk: 2 as const, maxPipeMk: 1 as const };
+    const config: FactoryConfig = {
+      id: 'coal-1200',
+      name: '1200 MW Coal Plant',
+      targets: [
+        {
+          id: 't1',
+          kind: 'power',
+          itemId: 'Desc_Coal_C',
+          powerRecipeId: 'Power_Build_GeneratorCoal_C_Desc_Coal_C',
+          mode: 'exact',
+          ratePerMin: 1200,
+        },
+      ],
+      resourceLimits: [],
+      externalInputs: [],
+      objective: 'resources',
+      autoUnderclock: true,
+      manifoldStyle: 'manifold',
+      clockOverrides: {},
+      somersloopOverrides: {},
+      builtChecklist: {},
+    };
+
+    const solved = await solveFactory(config, profile);
+    expect(solved.status).toBe('optimal');
+    const coalNode = solved.nodes[0];
+
+    const rows = computeOptimalRowPartition(coalNode, profile);
+    expect(rows).toEqual([6, 6, 4]);
+
+    const mf = buildManifoldLayout(coalNode, profile);
+    expect(mf.machines).toHaveLength(16);
+
+    // Every spine lane must have a distinct X coordinate with generous spacing
+    const xs = mf.inputSpineLanes.map((l) => l.x);
+    expect(new Set(xs).size).toBe(xs.length);
+    for (let i = 1; i < xs.length; i++) {
+      expect(xs[i] - xs[i - 1]).toBeGreaterThanOrEqual(24);
+    }
+
+    // Water (720 m³/m) needs 3 Pipe Mk.1 lanes (270, 270, 180)
+    const waterLanes = mf.inputSpineLanes.filter((l) => l.itemId === 'Desc_Water_C');
+    expect(waterLanes).toHaveLength(3);
+    expect(waterLanes.map((l) => l.ratePerMin)).toEqual([270, 270, 180]);
+
+    // No two junctions at the exact same (x, y)
+    const jKeys = mf.junctions.map((j) => `${Math.round(j.x)},${Math.round(j.y)}`);
+    expect(new Set(jKeys).size).toBe(jKeys.length);
+
+    // Footprint & BOM calculation
+    const fp = calculateFactoryFootprintAndBom(solved, profile, { [coalNode.recipeId]: mf });
+    expect(fp.totalFoundations).toBeGreaterThan(20);
+    expect(fp.bom.length).toBeGreaterThan(0);
+    expect(fp.totalInventorySlots).toBeGreaterThan(0);
+
+    // Macro ELK layout with expanded node
+    const macro = await computeMacroLayout(solved, new Set([coalNode.recipeId]), {
+      [coalNode.recipeId]: mf,
+    });
+    expect(macro.nodes.length).toBe(3); // RAW Coal, RAW Water, Coal Generator block
+    expect(macro.edges.length).toBe(2);
+    const block = macro.nodes.find((n) => n.id === coalNode.recipeId);
+    expect(block?.expanded).toBe(true);
+    expect(block?.width).toBe(mf.totalWidth);
+  });
+});
