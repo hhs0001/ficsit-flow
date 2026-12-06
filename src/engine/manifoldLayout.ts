@@ -30,7 +30,7 @@ export interface ManifoldSegment {
 
 export interface ManifoldJunctionNode {
   id: string;
-  kind: 'splitter' | 'merger' | 'pipe-junction' | 'balancer';
+  kind: 'splitter' | 'merger' | 'pipe-splitter' | 'pipe-merger' | 'balancer';
   role?: 'row' | 'spine-split' | 'spine-merge' | 'balancer-tree';
   splitRatioLabel?: string; // e.g., '1:2', '1:3'
   itemId: string;
@@ -100,7 +100,7 @@ const HEADER_HEIGHT = 48;
 const PADDING_X = 28;
 const PADDING_BOTTOM = 26;
 const SPINE_LANE_SPACING = 54;
-const SPINE_TO_ROW_GAP = 86;
+const SPINE_TO_ROW_GAP = 108;
 const MACHINE_W = 104;
 const MACHINE_H = 74;
 const MACHINE_GAP_X = 32;
@@ -227,9 +227,9 @@ export function buildManifoldLayout(
     rowSummaries.push({ rowIndex: rIdx, machineCount: count, inputs: rInputs, outputs: rOutputs });
   }
 
-  // Real Satisfactory Input Spine Allocation:
-  // Uses the EXACT minimum number of incoming belts/pipes K = ceil(totalRate / maxCap)
-  // and explicitly models Splitter overflows (1 belt -> multiple rows) + Merger joins (multiple overflows -> 1 row)!
+  // Real Satisfactory Input Spine Allocation (for BOTH Solids AND Fluids!):
+  // Uses the exact physical incoming belts/pipes (e.g. 2x 120/m Coal Mk.2; 3x 240 m³/m Water Mk.1 = 2 Water Extractors/pipe)
+  // and explicitly models every DIV (Splitter/Pipe Divider) and UNI (Merger/Pipe Combiner)!
   const inputSpineLanes: ManifoldLayout['inputSpineLanes'] = [];
   for (const inp of orderedInputs) {
     const form = gameData.items[inp.itemId]?.form ?? 'solid';
@@ -240,34 +240,19 @@ export function buildManifoldLayout(
     const totalRate = rowDemands.reduce((s, v) => s + v, 0);
     if (totalRate <= 1e-4) continue;
 
-    // For fluids, prefer 1 dedicated clean pipe per row when K === numRows (or when each row fits 1 pipe)
-    const minLines = Math.max(1, Math.ceil(totalRate / maxCap - 1e-6));
-    const useDirectPerRow =
-      form !== 'solid' && rowDemands.every((d) => d <= maxCap + 1e-4) && rowDemands.length <= minLines + 1;
+    // For Water on Pipe Mk.1 (300 m³/m), align incoming pipes to integer Water Extractors (2 × 120 = 240 m³/m, 80% load -> zero sloshing!)
+    const preferredLineCap =
+      inp.itemId === 'Desc_Water_C' && maxCap === 300 && totalRate > 300
+        ? 240
+        : maxCap;
 
-    if (useDirectPerRow) {
-      rowDemands.forEach((d, rIdx) => {
-        if (d <= 1e-4) return;
-        const mk = getMinRequiredPipeMk(d, profile.maxPipeMk);
-        inputSpineLanes.push({
-          itemId: inp.itemId,
-          form,
-          laneNumber: rIdx + 1,
-          rowAllocations: [{ rowIndex: rIdx, ratePerMin: Number(d.toFixed(2)) }],
-          rowIndices: [rIdx],
-          ratePerMin: Number(d.toFixed(2)),
-          x: 0,
-          mk,
-        });
-      });
-      continue;
-    }
+    const minLines = Math.max(1, Math.ceil(totalRate / preferredLineCap - 1e-6));
 
-    // Create K real incoming physical lines (e.g. 2x 120/min Belt Mk.2 for 240/min Coal!)
+    // Create K real incoming physical lines
     const lineSupplies: number[] = [];
     let remTotal = totalRate;
     for (let k = 0; k < minLines; k++) {
-      const capHere = Math.min(maxCap, remTotal);
+      const capHere = Math.min(preferredLineCap, remTotal);
       lineSupplies.push(Number(capHere.toFixed(2)));
       remTotal = Math.max(0, remTotal - capHere);
     }
@@ -279,7 +264,7 @@ export function buildManifoldLayout(
       () => []
     );
 
-    // Pass 1: Assign primary row to each incoming line (clean 1-to-1 where possible, e.g., Line 1 -> Row 1 = 90, Line 2 -> Row 2 = 90)
+    // Pass 1: Assign primary row to each incoming line (clean 1-to-1 first)
     for (let k = 0; k < minLines && k < rowRem.length; k++) {
       const flow = Math.min(lineRem[k], rowRem[k]);
       if (flow > 1e-4) {
@@ -289,7 +274,7 @@ export function buildManifoldLayout(
       }
     }
 
-    // Pass 2: Route remaining overflow from lines into unsatisfied rows (creating explicit Mergers where 2+ overflows join!)
+    // Pass 2: Route remaining overflow from lines into unsatisfied rows (creating explicit DIV on donor & UNI on receiver!)
     for (let rIdx = 0; rIdx < rowRem.length; rIdx++) {
       if (rowRem[rIdx] <= 1e-4) continue;
       for (let k = 0; k < minLines; k++) {
@@ -510,10 +495,10 @@ export function buildManifoldLayout(
         list.push({ rowIdx: rIdx, y: channelY, rate: fl.alloc!.ratePerMin });
         inputLaneRowTapY.set(fl.laneIdx, list);
       } else if (feedingLanes.length > 1) {
-        // Explicit UNIFICADOR (Merger / Pipe Junction) combining 2+ overflow branches right before the row!
-        const mergeX = maxSpineX + 26;
+        // Explicit UNIFICADOR (Belt Merger or Pipe Combiner) combining 2+ branches right before the row!
+        const mergeX = maxSpineX + (form === 'solid' ? 24 : 44);
         rowEntryX = mergeX;
-        const kind = form === 'solid' ? 'merger' : 'pipe-junction';
+        const kind = form === 'solid' ? 'merger' : 'pipe-merger';
         if (kind === 'merger') mergerCount++;
         else pipeJunctionCount++;
 
@@ -733,14 +718,15 @@ export function buildManifoldLayout(
 
         const nextRemaining = Math.max(0, remainingRate - port.ratePerMin);
 
-        // Place splitter / pipe junction if there is a next machine in the row
+        // Place splitter / pipe divider if there is a next machine in the row
         if (c < rowMachineSlots.length - 1) {
-          const kind = form === 'solid' ? 'splitter' : 'pipe-junction';
+          const kind = form === 'solid' ? 'splitter' : 'pipe-splitter';
           if (kind === 'splitter') splitterCount++;
           else pipeJunctionCount++;
           junctions.push({
             id: `j_${juncId++}`,
             kind,
+            role: 'row',
             itemId: inp.itemId,
             form,
             x: port.x,
@@ -819,14 +805,15 @@ export function buildManifoldLayout(
         const prevRate = accumRate;
         accumRate += port.ratePerMin;
 
-        // Place merger / pipe junction starting from 2nd machine (combining previous + current)
+        // Place merger / pipe combiner starting from 2nd machine (combining previous + current)
         if (c > 0) {
-          const kind = form === 'solid' ? 'merger' : 'pipe-junction';
+          const kind = form === 'solid' ? 'merger' : 'pipe-merger';
           if (kind === 'merger') mergerCount++;
           else pipeJunctionCount++;
           junctions.push({
             id: `j_${juncId++}`,
             kind,
+            role: 'row',
             itemId: out.itemId,
             form,
             x: port.x,
@@ -907,7 +894,7 @@ export function buildManifoldLayout(
       });
 
       if (tIdx < taps.length - 1) {
-        const kind = lane.form === 'solid' ? 'splitter' : 'pipe-junction';
+        const kind = lane.form === 'solid' ? 'splitter' : 'pipe-splitter';
         if (kind === 'splitter') splitterCount++;
         else pipeJunctionCount++;
         junctions.push({
@@ -943,12 +930,13 @@ export function buildManifoldLayout(
       accum += tap.rate;
 
       if (tIdx > 0) {
-        const kind = lane.form === 'solid' ? 'merger' : 'pipe-junction';
+        const kind = lane.form === 'solid' ? 'merger' : 'pipe-merger';
         if (kind === 'merger') mergerCount++;
         else pipeJunctionCount++;
         junctions.push({
           id: `j_${juncId++}`,
           kind,
+          role: 'spine-merge',
           itemId: lane.itemId,
           form: lane.form,
           x: lane.x,

@@ -518,10 +518,16 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
             Load Balancer
           </span>
           <span className="flex items-center gap-1">
-            <span className="w-3 h-3 rounded-full border border-sky-400 bg-sky-500/20 inline-flex items-center justify-center text-[8px] text-sky-300 font-bold">
-              +
+            <span className="px-1 py-0.2 rounded-full bg-sky-500/20 border border-sky-400 text-sky-300 font-bold text-[9px]">
+              DIV
             </span>
-            {isPt ? 'Junção Cano' : 'Pipe Junction'}
+            {isPt ? 'Divisor Cano' : 'Pipe Split'}
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="px-1 py-0.2 rounded-full bg-cyan-500/20 border border-cyan-300 text-cyan-200 font-bold text-[9px]">
+              UNI
+            </span>
+            {isPt ? 'Junção Cano' : 'Pipe Merge'}
           </span>
         </div>
 
@@ -1021,8 +1027,8 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                         ? mf.inputSpineLanes[mf.inputSpineLanes.length - 1].x
                         : 0;
                     const effectiveX1 =
-                      seg.channelType === 'input-bus' && seg.x1 <= maxSpineX + 2
-                        ? maxSpineX + 36
+                      seg.channelType === 'input-bus' && seg.x1 <= maxSpineX + 46
+                        ? maxSpineX + 58
                         : seg.x1;
                     const midX = (effectiveX1 + seg.x2) / 2;
                     const midY = (seg.y1 + seg.y2) / 2;
@@ -1155,21 +1161,25 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                     );
                   })}
 
-                  {/* Clear High-Contrast DIV (Divisor), UNI (Unificador), BAL (Load Balancer) & Pipe Junctions */}
+                  {/* Clear High-Contrast DIV (Divisor), UNI (Unificador), BAL (Load Balancer) for BOTH Belts & Pipes! */}
                   {mf.junctions.map((j) => {
                     const visible = isVisibleByLayer(j.form);
                     const it = GAME_DATA.items[j.itemId];
                     const isHi = highlightedItemId === j.itemId;
                     const dimmed =
                       !visible || (highlightedItemId !== null && highlightedItemId !== j.itemId);
-                    const isPipe = j.kind === 'pipe-junction';
+                    const isPipeSplit = j.kind === 'pipe-splitter';
+                    const isPipeMerge = j.kind === 'pipe-merger';
+                    const isPipe = isPipeSplit || isPipeMerge;
                     const isBalancer = j.kind === 'balancer';
-                    const isMerger = j.kind === 'merger';
+                    const isMerger = j.kind === 'merger' || isPipeMerge;
                     const isSpineNode = j.role === 'spine-split' || j.role === 'spine-merge';
 
                     const accent = isHi
                       ? '#fde047'
-                      : isPipe
+                      : isPipeMerge
+                      ? '#22d3ee'
+                      : isPipeSplit
                       ? '#38bdf8'
                       : isBalancer
                       ? '#c084fc'
@@ -1177,8 +1187,10 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                       ? '#10b981'
                       : '#f59e0b';
 
-                    const fillBg = isPipe
-                      ? '#082f49'
+                    const fillBg = isPipeMerge
+                      ? '#083344'
+                      : isPipeSplit
+                      ? '#0c2d48'
                       : isBalancer
                       ? '#3b0764'
                       : isMerger
@@ -1208,46 +1220,36 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                         className="cursor-pointer"
                       >
                         <title>
-                          {isMerger
+                          {isPipeMerge
+                            ? `${isPt ? 'UNIFICADOR DE CANO (Junção)' : 'PIPE COMBINER'} — ${t(it?.name, locale)}: ${j.inRate} + ${j.branchRate} → ${j.outRate} m³/min`
+                            : isPipeSplit
+                            ? `${isPt ? 'DIVISOR DE CANO (Junção)' : 'PIPE DIVIDER'} — ${t(it?.name, locale)}: ${j.inRate} → ${j.branchRate} + ${j.outRate} m³/min`
+                            : isMerger
                             ? `${isPt ? 'UNIFICADOR (Merger)' : 'MERGER'} — ${t(it?.name, locale)}: ${j.inRate} + ${j.branchRate} → ${j.outRate}/min`
                             : isBalancer
                             ? `LOAD BALANCER (${j.splitRatioLabel}) — ${t(it?.name, locale)}: ${j.inRate} → ${j.branchRate}/min cada saída`
-                            : `${isPipe ? (isPt ? 'JUNÇÃO DE CANO' : 'PIPE JUNCTION') : isPt ? 'DIVISOR (Splitter)' : 'SPLITTER'} — ${t(it?.name, locale)}: ${j.inRate} → ${j.branchRate} + ${j.outRate}`}
+                            : `${isPt ? 'DIVISOR (Splitter)' : 'SPLITTER'} — ${t(it?.name, locale)}: ${j.inRate} → ${j.branchRate} + ${j.outRate}`}
                         </title>
-                        {isPipe ? (
-                          <>
-                            <circle r={9} fill={fillBg} stroke={accent} strokeWidth={1.8} />
-                            <path
-                              d="M -4 0 H 4 M 0 -4 V 4"
-                              stroke={accent}
-                              strokeWidth={1.8}
-                              strokeLinecap="round"
-                            />
-                          </>
-                        ) : (
-                          <>
-                            <rect
-                              x={-badgeW / 2}
-                              y={-badgeH / 2}
-                              width={badgeW}
-                              height={badgeH}
-                              rx={4}
-                              fill={fillBg}
-                              stroke={accent}
-                              strokeWidth={isSpineNode || isBalancer ? 2 : 1.6}
-                            />
-                            <text
-                              textAnchor="middle"
-                              dominantBaseline="central"
-                              fill="#ffffff"
-                              fontSize={8}
-                              fontFamily="JetBrains Mono, monospace"
-                              fontWeight={800}
-                            >
-                              {shortCode}
-                            </text>
-                          </>
-                        )}
+                        <rect
+                          x={-badgeW / 2}
+                          y={-badgeH / 2}
+                          width={badgeW}
+                          height={badgeH}
+                          rx={isPipe ? badgeH / 2 : 4}
+                          fill={fillBg}
+                          stroke={accent}
+                          strokeWidth={isSpineNode || isBalancer ? 2 : 1.6}
+                        />
+                        <text
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fill="#ffffff"
+                          fontSize={8}
+                          fontFamily="JetBrains Mono, monospace"
+                          fontWeight={800}
+                        >
+                          {shortCode}
+                        </text>
                       </g>
                     );
                   })}

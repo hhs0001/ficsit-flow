@@ -50,18 +50,28 @@ describe('Smart Manifold Layout & Footprint Engine', () => {
       expect(xs[i] - xs[i - 1]).toBeGreaterThanOrEqual(24);
     }
 
-    // Coal (240/m on Belt Mk.2 = 120/m) MUST use exactly 2 incoming belts (120 + 120),
-    // with 2 Spine Splitters (90+30 each) and 1 Spine Merger (30+30 -> 60 for Row 3)!
+    // Coal (240/m on Belt Mk.2 = 120/m) uses 2 belts (120 + 120) -> 2 Spine DIV + 1 Spine UNI!
     const coalLanes = mf.inputSpineLanes.filter((l) => l.itemId === 'Desc_Coal_C');
     expect(coalLanes).toHaveLength(2);
     expect(coalLanes.map((l) => l.ratePerMin)).toEqual([120, 120]);
-    expect(mf.junctions.filter((j) => j.role === 'spine-split')).toHaveLength(2);
-    expect(mf.junctions.filter((j) => j.role === 'spine-merge')).toHaveLength(1);
+    expect(
+      mf.junctions.filter((j) => j.itemId === 'Desc_Coal_C' && j.role === 'spine-split')
+    ).toHaveLength(2);
+    expect(
+      mf.junctions.filter((j) => j.itemId === 'Desc_Coal_C' && j.role === 'spine-merge')
+    ).toHaveLength(1);
 
-    // Water (720 m³/m) needs 3 Pipe Mk.1 lanes (270, 270, 180)
+    // Water (720 m³/m = 6x Water Extractors) uses 3 Pipe Mk.1 lanes of 240 m³/m (2 extractors each, 80% load = zero sloshing!)
+    // with explicit Pipe DIV (240 -> 30 + 30 + 180) and Pipe UNI (240 + 30 -> 270 on Rows 1 & 2)!
     const waterLanes = mf.inputSpineLanes.filter((l) => l.itemId === 'Desc_Water_C');
     expect(waterLanes).toHaveLength(3);
-    expect(waterLanes.map((l) => l.ratePerMin)).toEqual([270, 270, 180]);
+    expect(waterLanes.map((l) => l.ratePerMin)).toEqual([240, 240, 240]);
+    expect(
+      mf.junctions.filter((j) => j.itemId === 'Desc_Water_C' && j.kind === 'pipe-splitter')
+    ).toHaveLength(15); // 2 spine pipe-splits + 13 row pipe-splits
+    expect(
+      mf.junctions.filter((j) => j.itemId === 'Desc_Water_C' && j.kind === 'pipe-merger')
+    ).toHaveLength(2); // 2 spine pipe-mergers (240 + 30 -> 270 on Row 1 & Row 2)
 
     // No two junctions at the exact same (x, y)
     const jKeys = mf.junctions.map((j) => `${Math.round(j.x)},${Math.round(j.y)}`);
