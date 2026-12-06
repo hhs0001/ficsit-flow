@@ -27,6 +27,7 @@ export interface RecipeAmount {
 
 export interface GameRecipe {
   id: string;
+  assetPath?: string; // Unreal BlueprintGeneratedClass path for .sbp mCurrentRecipe
   name: LocalizedText;
   machineId: string;
   duration: number; // seconds

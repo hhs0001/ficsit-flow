@@ -65,6 +65,7 @@ export interface ManifoldRowSummary {
 export interface ManifoldLayout {
   nodeId: string;
   machineId: string;
+  style: 'manifold' | 'balancer';
   totalWidth: number;
   totalHeight: number;
   headerHeight: number;
@@ -158,7 +159,8 @@ export function computeOptimalRowPartition(
 export function buildManifoldLayout(
   node: SolvedNode,
   profile: ProgressionProfile,
-  gameData: GameData = GAME_DATA
+  gameData: GameData = GAME_DATA,
+  style: 'manifold' | 'balancer' = 'manifold'
 ): ManifoldLayout {
   const rowsPerGroup = computeOptimalRowPartition(node, profile, gameData);
   const maxBeltCap = getBeltCapacity(profile.maxBeltMk);
@@ -344,7 +346,19 @@ export function buildManifoldLayout(
   let currentY = HEADER_HEIGHT + 16;
   let machineIdx = 0;
 
-  const inputChannelBlockH = orderedInputs.length * CHANNEL_STEP_Y + (orderedInputs.length > 0 ? 12 : 0);
+  // Extra vertical headroom above each row when rendering a Load Balancer splitter tree
+  const balancerDepthForRow = (count: number) =>
+    style === 'balancer' && count > 1 ? Math.ceil(Math.log2(count)) : 0;
+  const maxSolidBalancerDepth =
+    style === 'balancer' && orderedInputs.some((i) => gameData.items[i.itemId]?.form === 'solid')
+      ? Math.max(...rowsPerGroup.map(balancerDepthForRow), 0)
+      : 0;
+  const balancerExtraH = maxSolidBalancerDepth * 26;
+
+  const inputChannelBlockH =
+    orderedInputs.length * CHANNEL_STEP_Y +
+    balancerExtraH +
+    (orderedInputs.length > 0 ? 12 : 0);
   const outputChannelBlockH = orderedOutputs.length * CHANNEL_STEP_Y + (orderedOutputs.length > 0 ? 12 : 0);
 
   // Track where each spine lane connects per row so we draw clean vertical trunks!
@@ -424,6 +438,124 @@ export function buildManifoldLayout(
         const list = inputLaneRowTapY.get(laneIdx) ?? [];
         list.push({ rowIdx: rIdx, y: channelY, rate: remainingRate });
         inputLaneRowTapY.set(laneIdx, list);
+      }
+
+      // LOAD BALANCER MODE (Binary/Ternary Splitter Tree for solid lines with >= 2 machines!)
+      if (style === 'balancer' && form === 'solid' && rowMachineSlots.length >= 2) {
+        const ports = rowMachineSlots.map((m) => m.inputPorts[iIdx]);
+        const treeTopY = channelY;
+        const treeBottomY = machineTopY - 12;
+        const levels = Math.max(1, Math.ceil(Math.log2(ports.length)));
+        const levelStepY = (treeBottomY - treeTopY) / Math.max(1, levels);
+
+        // Recursive balanced splitter tree builder
+        const buildTree = (
+          slice: typeof ports,
+          level: number,
+          inRate: number
+        ): { x: number; y: number } => {
+          if (slice.length === 1) {
+            const p = slice[0];
+            return { x: p.x, y: p.y };
+          }
+          const y = treeTopY + level * levelStepY;
+          // Use 3-way split when length === 3 (exact Satisfactory 1->3 splitter!)
+          const groups =
+            slice.length === 3
+              ? [[slice[0]], [slice[1]], [slice[2]]]
+              : [
+                  slice.slice(0, Math.ceil(slice.length / 2)),
+                  slice.slice(Math.ceil(slice.length / 2)),
+                ];
+
+          const children = groups.map((g) => {
+            const gRate = g.reduce((s, p) => s + p.ratePerMin, 0);
+            return {
+              rate: gRate,
+              target: buildTree(g, level + 1, gRate),
+            };
+          });
+
+          const cx =
+            (children[0].target.x + children[children.length - 1].target.x) / 2;
+
+          splitterCount++;
+          junctions.push({
+            id: `j_${juncId++}`,
+            kind: 'splitter',
+            itemId: inp.itemId,
+            form,
+            x: cx,
+            y,
+            inRate: Number(inRate.toFixed(2)),
+            branchRate: Number((inRate / children.length).toFixed(2)),
+            outRate: Number((inRate / children.length).toFixed(2)),
+            rowIndex: rIdx,
+          });
+
+          for (const ch of children) {
+            const segMk = getMinRequiredBeltMk(ch.rate, profile.maxBeltMk);
+            const cap = getBeltCapacity(segMk);
+            const util = Number(Math.min(1, ch.rate / cap).toFixed(3));
+            // Horizontal branch to child X
+            if (Math.abs(ch.target.x - cx) > 1) {
+              segments.push({
+                id: `seg_${segId++}`,
+                itemId: inp.itemId,
+                form,
+                x1: cx,
+                y1: y,
+                x2: ch.target.x,
+                y2: y,
+                ratePerMin: Number(ch.rate.toFixed(2)),
+                mk: segMk,
+                showMkBadge: level === 0,
+                utilization: util,
+                channelType: 'input-bus',
+                rowIndex: rIdx,
+              });
+            }
+            // Vertical drop to child Y
+            segments.push({
+              id: `seg_${segId++}`,
+              itemId: inp.itemId,
+              form,
+              x1: ch.target.x,
+              y1: y,
+              x2: ch.target.x,
+              y2: ch.target.y,
+              ratePerMin: Number(ch.rate.toFixed(2)),
+              mk: segMk,
+              showMkBadge: false,
+              utilization: util,
+              channelType: 'input-drop',
+              rowIndex: rIdx,
+            });
+          }
+
+          return { x: cx, y };
+        };
+
+        const root = buildTree(ports, 0, remainingRate);
+        const rootMk = getMinRequiredBeltMk(remainingRate, profile.maxBeltMk);
+        const rootCap = getBeltCapacity(rootMk);
+        // Connect spine X horizontally into the tree root splitter
+        segments.push({
+          id: `seg_${segId++}`,
+          itemId: inp.itemId,
+          form,
+          x1: spineX,
+          y1: treeTopY,
+          x2: root.x,
+          y2: treeTopY,
+          ratePerMin: Number(remainingRate.toFixed(2)),
+          mk: rootMk,
+          showMkBadge: true,
+          utilization: Number(Math.min(1, remainingRate / rootCap).toFixed(3)),
+          channelType: 'input-bus',
+          rowIndex: rIdx,
+        });
+        return;
       }
 
       let prevX = spineX;
@@ -708,31 +840,31 @@ export function buildManifoldLayout(
     }
   });
 
-  // 5. Estimate Manifold Warm-up Time (time for N-1 machines' solid input buffers to fill)
+  // 5. Estimate Manifold Warm-up Time (0s for Load Balancer since all machines receive balanced flow immediately!)
   let maxWarmUpSec = 0;
-  for (const rs of rowSummaries) {
-    if (rs.machineCount <= 1) continue;
-    for (const inp of rs.inputs) {
-      if (inp.form !== 'solid' || inp.ratePerMin <= 0) continue;
-      const stack = gameData.items[inp.itemId]?.stackSize || 100;
-      const perMachine = inp.ratePerMin / rs.machineCount;
-      // In a standard manifold, the first (k-1) machines buffer 1 full stack before the last machine receives 100%
-      // Approximate fill time when fed at exact demand rate: sum_{i=1}^{k-1} stack / (rate - i*perMachine)
-      // Practical estimate: (k - 1) * stack / (rate * 0.5) * 60
-      let sec = 0;
-      let avail = inp.ratePerMin;
-      for (let m = 0; m < rs.machineCount - 1; m++) {
-        const excess = Math.max(perMachine * 0.5, avail - perMachine);
-        sec += (stack / excess) * 60;
-        avail = Math.max(perMachine, avail - perMachine);
+  if (style === 'manifold') {
+    for (const rs of rowSummaries) {
+      if (rs.machineCount <= 1) continue;
+      for (const inp of rs.inputs) {
+        if (inp.form !== 'solid' || inp.ratePerMin <= 0) continue;
+        const stack = gameData.items[inp.itemId]?.stackSize || 100;
+        const perMachine = inp.ratePerMin / rs.machineCount;
+        let sec = 0;
+        let avail = inp.ratePerMin;
+        for (let m = 0; m < rs.machineCount - 1; m++) {
+          const excess = Math.max(perMachine * 0.5, avail - perMachine);
+          sec += (stack / excess) * 60;
+          avail = Math.max(perMachine, avail - perMachine);
+        }
+        if (sec > maxWarmUpSec) maxWarmUpSec = sec;
       }
-      if (sec > maxWarmUpSec) maxWarmUpSec = sec;
     }
   }
 
   return {
     nodeId: node.recipeId,
     machineId: node.machineId,
+    style,
     totalWidth,
     totalHeight,
     headerHeight: HEADER_HEIGHT,

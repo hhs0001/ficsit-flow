@@ -5,6 +5,7 @@ import {
   Building2,
   Check,
   Download,
+  Eye,
   Layers,
   Ruler,
   TrainFront,
@@ -15,6 +16,8 @@ import { calculateFactoryFootprintAndBom } from '../engine/footprint';
 import { exportBlueprintZip } from '../engine/blueprintExporter';
 import { usePlannerStore } from '../store/usePlannerStore';
 import type { SolveResult, SolvedNode } from '../types/game';
+import { ItemIcon, MachineIcon } from './GameIcon';
+import { BlueprintPreviewModal } from './BlueprintPreviewModal';
 
 interface FootprintBomPanelProps {
   solveResult: SolveResult | undefined;
@@ -25,6 +28,7 @@ export const FootprintBomPanel: React.FC<FootprintBomPanelProps> = ({ solveResul
   const isPt = locale === 'pt-BR';
   const activeFactory = factories.find((f) => f.id === activeFactoryId) ?? factories[0];
   const [downloadedId, setDownloadedId] = useState<string | null>(null);
+  const [previewNode, setPreviewNode] = useState<SolvedNode | null>(null);
 
   const summary = useMemo(() => {
     if (!solveResult || solveResult.status !== 'optimal') return null;
@@ -171,10 +175,15 @@ export const FootprintBomPanel: React.FC<FootprintBomPanelProps> = ({ solveResul
                   return (
                     <tr key={node.recipeId} className="hover:bg-slate-800/30">
                       <td className="px-4 py-3">
-                        <div className="font-semibold text-slate-100">
-                          {node.machineCount}× {t(mach?.name, locale)}
+                        <div className="flex items-center gap-2">
+                          <MachineIcon machineId={node.machineId} size={20} className="shrink-0" />
+                          <div>
+                            <div className="font-semibold text-slate-100">
+                              {node.machineCount}× {t(mach?.name, locale)}
+                            </div>
+                            <div className="text-[11px] text-slate-400">{t(rec?.name, locale)}</div>
+                          </div>
                         </div>
-                        <div className="text-[11px] text-slate-400">{t(rec?.name, locale)}</div>
                       </td>
                       <td className="px-4 py-3 font-mono text-slate-300">
                         [{fp.rows.join(' + ')}]
@@ -203,26 +212,36 @@ export const FootprintBomPanel: React.FC<FootprintBomPanelProps> = ({ solveResul
                         )}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        <button
-                          onClick={() => handleDownloadBp(node)}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[11px] font-mono font-semibold cursor-pointer transition-colors ${
-                            justDownloaded
-                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                              : 'bg-sky-500/15 hover:bg-sky-500/30 text-sky-200 border border-sky-500/40'
-                          }`}
-                        >
-                          {justDownloaded ? (
-                            <>
-                              <Check className="w-3.5 h-3.5" />
-                              {isPt ? 'Baixado!' : 'Saved!'}
-                            </>
-                          ) : (
-                            <>
-                              <Download className="w-3.5 h-3.5" />
-                              .sbp ZIP
-                            </>
-                          )}
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            onClick={() => setPreviewNode(node)}
+                            title={isPt ? 'Visualizar planta no Blueprint Designer' : 'Preview in Blueprint Designer'}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-[11px] font-mono bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-amber-400" />
+                            {isPt ? 'Ver' : 'View'}
+                          </button>
+                          <button
+                            onClick={() => handleDownloadBp(node)}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[11px] font-mono font-semibold cursor-pointer transition-colors ${
+                              justDownloaded
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                : 'bg-sky-500/15 hover:bg-sky-500/30 text-sky-200 border border-sky-500/40'
+                            }`}
+                          >
+                            {justDownloaded ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                {isPt ? 'Baixado!' : 'Saved!'}
+                              </>
+                            ) : (
+                              <>
+                                <Download className="w-3.5 h-3.5" />
+                                .sbp ZIP
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -250,12 +269,15 @@ export const FootprintBomPanel: React.FC<FootprintBomPanelProps> = ({ solveResul
                   key={entry.itemId}
                   className="p-3 rounded-lg bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2"
                 >
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-100 truncate">
-                      {t(it?.name, locale)}
-                    </div>
-                    <div className="text-[10px] font-mono text-slate-500">
-                      Stack: {entry.stackSize}
+                  <div className="flex items-center gap-2 min-w-0">
+                    <ItemIcon itemId={entry.itemId} size={18} className="shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-100 truncate">
+                        {t(it?.name, locale)}
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-500">
+                        Stack: {entry.stackSize}
+                      </div>
                     </div>
                   </div>
                   <div className="text-right font-mono shrink-0">
@@ -272,6 +294,13 @@ export const FootprintBomPanel: React.FC<FootprintBomPanelProps> = ({ solveResul
           </div>
         </section>
       </div>
+
+      <BlueprintPreviewModal
+        node={previewNode}
+        profile={profile}
+        locale={locale}
+        onClose={() => setPreviewNode(null)}
+      />
     </div>
   );
 };

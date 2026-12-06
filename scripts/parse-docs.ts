@@ -389,8 +389,10 @@ function buildGameData(): GameData {
     const cleanEn = (r.mDisplayName as string).replace(/^Alternate:\s*/i, '');
     const cleanPt = (ptNames.get(id) || cleanEn).replace(/^Alternativa:\s*/i, '').replace(/^Alternate:\s*/i, '');
 
+    const fullNameMatch = typeof r.FullName === 'string' ? r.FullName.match(/(\/Game\/[^\s]+)/) : null;
     recipes[id] = {
       id,
+      assetPath: fullNameMatch ? fullNameMatch[1] : undefined,
       name: { en: cleanEn, 'pt-BR': cleanPt },
       machineId,
       duration,

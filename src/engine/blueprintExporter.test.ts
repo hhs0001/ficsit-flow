@@ -42,5 +42,10 @@ describe('Satisfactory Blueprint (.sbp/.sbpcfg) Exporter', () => {
     );
     expect(parsed.objects.length).toBeGreaterThan(exported.machinesIncluded);
     expect(parsed.config.description).toContain('FicsitFlow');
+    expect(exported.plan.stats.belts).toBeGreaterThan(0);
+    expect(exported.plan.stats.powerPoles).toBeGreaterThan(0);
+    expect(exported.plan.stats.powerWires).toBeGreaterThan(0);
+    expect(parsed.header.recipeReferences.length).toBe(1);
+    expect(parsed.header.recipeReferences[0].pathName).toContain('Recipe_IronPlate');
   });
 });

@@ -15,6 +15,7 @@ import {
 import { GAME_DATA, getBeltCapacity, getPipeCapacity, t } from '../data/gameData';
 import { translateResourceNodes } from '../engine/solver';
 import { usePlannerStore } from '../store/usePlannerStore';
+import { ItemIcon } from './GameIcon';
 import type { OptimizeObjective, SolveResult } from '../types/game';
 
 interface LeftSidebarProps {
@@ -141,10 +142,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
                         {isPower ? (
                           <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                         ) : (
-                          <span
-                            className="w-2.5 h-2.5 rounded-full shrink-0"
-                            style={{ backgroundColor: item?.color || '#f59e0b' }}
-                          />
+                          <ItemIcon itemId={tg.itemId} size={15} className="shrink-0" />
                         )}
                         <span className="text-xs font-medium text-slate-100 truncate" title={label}>
                           {label}
@@ -461,10 +459,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
                       >
                         <div className="flex items-center justify-between text-xs">
                           <span className="flex items-center gap-1.5 font-medium text-slate-200">
-                            <span
-                              className="w-2 h-2 rounded-full"
-                              style={{ backgroundColor: it?.color || '#94a3b8' }}
-                            />
+                            <ItemIcon itemId={rr.itemId} size={14} className="shrink-0" />
                             {t(it?.name, locale)}
                           </span>
                           <span className="font-mono text-amber-300 font-semibold">

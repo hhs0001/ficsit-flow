@@ -4,6 +4,7 @@ import { solveFactory } from './solver';
 import { buildManifoldLayout, computeOptimalRowPartition } from './manifoldLayout';
 import { calculateFactoryFootprintAndBom } from './footprint';
 import { computeMacroLayout } from './macroLayout';
+import { generateBuildGuideSteps } from './buildGuide';
 import type { FactoryConfig } from '../types/game';
 
 describe('Smart Manifold Layout & Footprint Engine', () => {
@@ -73,5 +74,16 @@ describe('Smart Manifold Layout & Footprint Engine', () => {
     const block = macro.nodes.find((n) => n.id === coalNode.recipeId);
     expect(block?.expanded).toBe(true);
     expect(block?.width).toBe(mf.totalWidth);
+
+    // Load Balancer mode produces balanced splitter tree & 0s warm-up!
+    const balanced = buildManifoldLayout(coalNode, profile, undefined, 'balancer');
+    expect(balanced.style).toBe('balancer');
+    expect(balanced.warmUpSeconds).toBe(0);
+    expect(balanced.splitterCount).toBeGreaterThan(0);
+
+    // Guided Build Steps produces extraction steps + 3 row steps
+    const steps = generateBuildGuideSteps(solved, profile, { [coalNode.recipeId]: mf }, 'pt-BR');
+    expect(steps.filter((s) => s.kind === 'extraction')).toHaveLength(2);
+    expect(steps.filter((s) => s.kind === 'row')).toHaveLength(3);
   });
 });
