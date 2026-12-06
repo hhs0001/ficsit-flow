@@ -1,5 +1,7 @@
 # FicsitFlow — FOSS Satisfactory (1.0/1.1) Production & Manifold Planner
 
+**Live Demo:** https://ficsit-flow.freecorps.workers.dev
+
 **FicsitFlow** is a 100% client-side, MIT-licensed production planner and smart manifold diagrammer for **Satisfactory (1.0/1.1)**, built to solve the visual clutter and layout pain points of existing planners.
 
 ## Features
