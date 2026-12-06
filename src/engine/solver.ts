@@ -463,6 +463,96 @@ export async function solveFactory(
     }
   }
 
+  // Synthesize first-class Extractor SolvedNodes (Miners, Water Extractors, Oil Extractors)
+  // so the full production chain is visible, expandable, checkable, and counted in Power & BOM!
+  const extractorNodeIdByItem = new Map<string, string>();
+  const maxBeltCapForExt = getBeltCapacity(profile.maxBeltMk);
+  const maxPipeCapForExt = getPipeCapacity(profile.maxPipeMk);
+  const minerNormalBase = getMinerNormalRate(profile.maxMinerMk);
+
+  for (const rr of rawResources) {
+    const it = gameData.items[rr.itemId];
+    if (!it) continue;
+
+    let extMachineId = `Build_MinerMk${profile.maxMinerMk}_C`;
+    let perMachineRate = Math.min(maxBeltCapForExt, minerNormalBase * 2); // Pure node capped by belt Mk
+
+    // Honor explicit purity if user configured a resource limit with purity
+    const rl = config.resourceLimits.find((l) => l.itemId === rr.itemId);
+    if (rl?.purity && it.form === 'solid') {
+      const mult = rl.purity === 'pure' ? 2 : rl.purity === 'impure' ? 0.5 : 1;
+      perMachineRate = Math.min(maxBeltCapForExt, minerNormalBase * mult);
+    }
+
+    if (rr.itemId === 'Desc_Water_C') {
+      extMachineId = 'Build_WaterPump_C';
+      perMachineRate = 120;
+    } else if (rr.itemId === 'Desc_LiquidOil_C') {
+      extMachineId = 'Build_OilPump_C';
+      perMachineRate = Math.min(maxPipeCapForExt, 240);
+    } else if (it.form !== 'solid') {
+      // Nitrogen Gas / Fracking Extractor fallback
+      continue;
+    }
+
+    const extMachine = gameData.machines[extMachineId];
+    if (!extMachine || perMachineRate <= 0) continue;
+
+    const extNodeId = `EXTNODE:${rr.itemId}`;
+    extractorNodeIdByItem.set(rr.itemId, extNodeId);
+
+    const exactExt = rr.ratePerMin / perMachineRate;
+    const extCount = Math.max(1, Math.ceil(exactExt - 1e-6));
+
+    const extClocks: number[] = [];
+    if (config.autoUnderclock) {
+      const bal = Number(((exactExt / extCount) * 100).toFixed(2));
+      for (let i = 0; i < extCount; i++) extClocks.push(bal);
+    } else {
+      let rem = exactExt * 100;
+      for (let i = 0; i < extCount; i++) {
+        const c = Math.min(100, rem);
+        extClocks.push(Number(c.toFixed(2)));
+        rem = Math.max(0, rem - c);
+      }
+    }
+
+    let extPowerCons = 0;
+    let extShards = 0;
+    for (const clk of extClocks) {
+      extShards += shardsForClock(clk);
+      extPowerCons += calculateSingleMachinePower(
+        extMachine.powerConsumptionMW,
+        extMachine.powerExponent,
+        clk,
+        0,
+        0
+      );
+    }
+
+    nodes.push({
+      recipeId: extNodeId,
+      machineId: extMachineId,
+      exactMachines: Number(exactExt.toFixed(4)),
+      machineCount: extCount,
+      machineClocks: extClocks,
+      somersloopsPerMachine: 0,
+      totalSomersloops: 0,
+      powerShardsNeeded: extShards,
+      powerConsumptionMW: Number(extPowerCons.toFixed(2)),
+      powerProductionMW: 0,
+      inputs: [],
+      outputs: [{ itemId: rr.itemId, ratePerMin: rr.ratePerMin }],
+      isPowerNode: false,
+      isExtractorNode: true,
+      extractedItemId: rr.itemId,
+    });
+
+    totalPowerConsumptionMW += extPowerCons;
+    totalMachines += extCount;
+    totalPowerShards += extShards;
+  }
+
   const maxScale = hasMaximize ? val('max_s') : 0;
 
   const finalOutputs: { itemId: string; ratePerMin: number }[] = [];
@@ -524,15 +614,17 @@ export async function solveFactory(
     const supplies: { nodeId: string; rem: number }[] = [];
     const demands: { nodeId: string; rem: number }[] = [];
 
-    // Raw supply
+    // Raw supply (only if no Extractor SolvedNode was synthesized for this resource)
     const rawRate = val(rawVar.get(itemId));
-    if (rawRate > 1e-4) supplies.push({ nodeId: `RAW:${itemId}`, rem: rawRate });
+    if (rawRate > 1e-4 && !extractorNodeIdByItem.has(itemId)) {
+      supplies.push({ nodeId: `RAW:${itemId}`, rem: rawRate });
+    }
 
     // External supply
     const extRate = val(extVar.get(itemId));
     if (extRate > 1e-4) supplies.push({ nodeId: `EXT:${itemId}`, rem: extRate });
 
-    // Produced by nodes
+    // Produced by nodes (including Extractor nodes!)
     for (const n of nodes) {
       const out = n.outputs.find((o) => o.itemId === itemId);
       if (out && out.ratePerMin > 1e-4) {
@@ -556,8 +648,12 @@ export async function solveFactory(
       demands.push({ nodeId: `BYPROD:${itemId}`, rem: bp.ratePerMin });
     }
 
-    // Prefer matching recycled/recipe outputs to consumers before raw resources (keeps loops clear)
-    supplies.sort((a, b) => (a.nodeId.startsWith('RAW:') ? 1 : 0) - (b.nodeId.startsWith('RAW:') ? 1 : 0));
+    // Prefer matching recycled/recipe outputs to consumers before raw/extractor nodes (keeps loops clear)
+    supplies.sort((a, b) => {
+      const isRawA = a.nodeId.startsWith('RAW:') || a.nodeId.startsWith('EXTNODE:') ? 1 : 0;
+      const isRawB = b.nodeId.startsWith('RAW:') || b.nodeId.startsWith('EXTNODE:') ? 1 : 0;
+      return isRawA - isRawB;
+    });
 
     let sIdx = 0;
     let dIdx = 0;
@@ -584,6 +680,7 @@ export async function solveFactory(
   );
 
   for (const n of nodes) {
+    if (n.isExtractorNode) continue; // Extractor nodes ARE the fresh water source, not recycled byproducts!
     for (const out of n.outputs) {
       if (rawFluidSet.has(out.itemId) && out.ratePerMin > 1e-3) {
         const itName = gameData.items[out.itemId]?.name;
@@ -854,7 +951,12 @@ export async function analyzeSomersloopImpact(
     .reduce((s, r) => s + r.ratePerMin, 0);
 
   const candidates = baseline.nodes
-    .filter((n) => !n.isPowerNode && (GAME_DATA.machines[n.machineId]?.somersloopSlots ?? 0) > 0)
+    .filter(
+      (n) =>
+        !n.isPowerNode &&
+        !n.isExtractorNode &&
+        (GAME_DATA.machines[n.machineId]?.somersloopSlots ?? 0) > 0
+    )
     .slice(0, 8);
 
   const recs: SomersloopRecommendation[] = [];

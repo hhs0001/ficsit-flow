@@ -20,6 +20,11 @@ const MACHINE_TYPE_PATHS: Record<string, string> = {
   Build_GeneratorCoal_C: '/Game/FactoryGame/Buildable/Factory/GeneratorCoal/Build_GeneratorCoal.Build_GeneratorCoal_C',
   Build_GeneratorFuel_C: '/Game/FactoryGame/Buildable/Factory/GeneratorFuel/Build_GeneratorFuel.Build_GeneratorFuel_C',
   Build_GeneratorNuclear_C: '/Game/FactoryGame/Buildable/Factory/GeneratorNuclear/Build_GeneratorNuclear.Build_GeneratorNuclear_C',
+  Build_MinerMk1_C: '/Game/FactoryGame/Buildable/Factory/MinerMK1/Build_MinerMk1.Build_MinerMk1_C',
+  Build_MinerMk2_C: '/Game/FactoryGame/Buildable/Factory/MinerMk2/Build_MinerMk2.Build_MinerMk2_C',
+  Build_MinerMk3_C: '/Game/FactoryGame/Buildable/Factory/MinerMk3/Build_MinerMk3.Build_MinerMk3_C',
+  Build_WaterPump_C: '/Game/FactoryGame/Buildable/Factory/WaterPump/Build_WaterPump.Build_WaterPump_C',
+  Build_OilPump_C: '/Game/FactoryGame/Buildable/Factory/OilPump/Build_OilPump.Build_OilPump_C',
 };
 
 const BELT_TYPE_PATHS: Record<number, string> = {
@@ -121,9 +126,11 @@ export function planBlueprintTile(
 ): BlueprintTilePlan {
   const machine = GAME_DATA.machines[node.machineId];
   const recipe = GAME_DATA.recipes[node.recipeId];
-  if (!machine || !recipe) {
+  const extItem = node.extractedItemId ? GAME_DATA.items[node.extractedItemId] : undefined;
+  if (!machine || (!recipe && !node.isExtractorNode)) {
     throw new Error(`Unknown machine/recipe for blueprint export: ${node.recipeId}`);
   }
+  const labelEn = recipe ? recipe.name.en : `${machine.name.en}_${extItem?.name.en ?? 'Extract'}`;
 
   const designerF = getBlueprintDesignerFoundations(profile.blueprintDesignerMk);
   const designerMeters = designerF * 8;
@@ -136,7 +143,7 @@ export function planBlueprintTile(
 
   const safeName = (
     customName ||
-    `FF_${recipe.name.en.replace(/[^A-Za-z0-9]+/g, '_').slice(0, 26)}_${machinesIncluded}x`
+    `FF_${labelEn.replace(/[^A-Za-z0-9]+/g, '_').slice(0, 26)}_${machinesIncluded}x`
   ).replace(/^_+|_+$/g, '');
 
   const entities: BlueprintPreviewEntity[] = [];
@@ -393,7 +400,7 @@ export function planBlueprintTile(
     blueprintName: safeName,
     machineId: node.machineId,
     recipeId: node.recipeId,
-    recipeAssetPath: recipe.assetPath,
+    recipeAssetPath: recipe?.assetPath,
     designerMk: profile.blueprintDesignerMk,
     designerFoundations: designerF,
     designerMeters,
@@ -431,9 +438,11 @@ export async function buildBlueprintForNode(
   const machineTypePath = MACHINE_TYPE_PATHS[node.machineId];
   const machine = GAME_DATA.machines[node.machineId];
   const recipe = GAME_DATA.recipes[node.recipeId];
-  if (!machine || !recipe || !machineTypePath) {
+  const extItem = node.extractedItemId ? GAME_DATA.items[node.extractedItemId] : undefined;
+  if (!machine || (!recipe && !node.isExtractorNode) || !machineTypePath) {
     throw new Error(`Blueprint export is not supported for ${node.machineId}`);
   }
+  const descRecipeName = recipe ? recipe.name.en : extItem?.name.en ?? 'Extraction';
 
   const plan = planBlueprintTile(node, profile, customName);
 
@@ -506,7 +515,7 @@ export async function buildBlueprintForNode(
       };
 
       // Attach exact Unreal recipe reference for automated production machines!
-      if (plan.recipeAssetPath && !recipe.isPowerRecipe) {
+      if (plan.recipeAssetPath && recipe && !recipe.isPowerRecipe) {
         props.mCurrentRecipe = {
           name: 'mCurrentRecipe',
           type: 'ObjectProperty',
@@ -615,7 +624,7 @@ export async function buildBlueprintForNode(
   }
 
   const recipeReferences =
-    plan.recipeAssetPath && !recipe.isPowerRecipe
+    plan.recipeAssetPath && recipe && !recipe.isPowerRecipe
       ? [{ levelName: '', pathName: plan.recipeAssetPath }]
       : [];
 
@@ -641,7 +650,7 @@ export async function buildBlueprintForNode(
     },
     config: {
       configVersion: BlueprintConfigVersion.RemovedMD5Hash,
-      description: `FicsitFlow — ${plan.machinesIncluded}x ${machine.name.en} (${recipe.name.en}) · Belt Mk.${plan.beltMk} · Pipe Mk.${plan.pipeMk}${
+      description: `FicsitFlow — ${plan.machinesIncluded}x ${machine.name.en} (${descRecipeName}) · Belt Mk.${plan.beltMk} · Pipe Mk.${plan.pipeMk}${
         plan.tilesNeeded > 1 ? ` | Repeat ${plan.tilesNeeded}x tiles` : ''
       }`,
       color: { r: 0.96, g: 0.62, b: 0.04, a: 1 },

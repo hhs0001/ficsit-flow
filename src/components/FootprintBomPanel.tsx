@@ -169,6 +169,8 @@ export const FootprintBomPanel: React.FC<FootprintBomPanelProps> = ({ solveResul
                   const fp = summary.blocks[node.recipeId];
                   const rec = GAME_DATA.recipes[node.recipeId];
                   const mach = GAME_DATA.machines[node.machineId];
+                  const extIt = node.extractedItemId ? GAME_DATA.items[node.extractedItemId] : undefined;
+                  const subName = rec ? t(rec.name, locale) : extIt ? `${isPt ? 'Extração:' : 'Extract:'} ${t(extIt.name, locale)}` : '';
                   const bp = fp.blueprintTiling;
                   const justDownloaded = downloadedId === node.recipeId;
 
@@ -181,7 +183,7 @@ export const FootprintBomPanel: React.FC<FootprintBomPanelProps> = ({ solveResul
                             <div className="font-semibold text-slate-100">
                               {node.machineCount}× {t(mach?.name, locale)}
                             </div>
-                            <div className="text-[11px] text-slate-400">{t(rec?.name, locale)}</div>
+                            <div className="text-[11px] text-slate-400">{subName}</div>
                           </div>
                         </div>
                       </td>

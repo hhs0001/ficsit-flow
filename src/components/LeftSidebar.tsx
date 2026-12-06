@@ -12,7 +12,7 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
-import { GAME_DATA, getBeltCapacity, getPipeCapacity, t } from '../data/gameData';
+import { GAME_DATA, getBeltCapacity, getMinerNormalRate, getPipeCapacity, t } from '../data/gameData';
 import { translateResourceNodes } from '../engine/solver';
 import { usePlannerStore } from '../store/usePlannerStore';
 import { ItemIcon } from './GameIcon';
@@ -131,6 +131,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
                 const item = GAME_DATA.items[tg.itemId];
                 const label = isPower ? t(rec?.name, locale) : t(item?.name, locale);
                 const solvedOut = solveResult?.finalOutputs.find((o) => o.itemId === tg.itemId);
+                const solvedPowerMW = isPower ? solveResult?.totalPowerProductionMW : undefined;
 
                 return (
                   <div
@@ -157,40 +158,44 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
                     </div>
 
                     <div className="flex items-center gap-2">
-                      {!isPower && (
-                        <button
-                          onClick={() =>
-                            updateTarget(tg.id, {
-                              mode: tg.mode === 'exact' ? 'maximize' : 'exact',
-                            })
-                          }
-                          title={
-                            isPt
-                              ? 'Alternar entre Meta Fixa e Maximizar Produção'
-                              : 'Toggle Exact Target vs Maximize Production'
-                          }
-                          className={`flex items-center gap-1 px-2 py-1 rounded text-[10px] font-mono border cursor-pointer shrink-0 ${
-                            tg.mode === 'maximize'
-                              ? 'bg-orange-500/20 border-orange-500/50 text-orange-300'
-                              : 'bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-600'
-                          }`}
-                        >
-                          {tg.mode === 'maximize' ? (
-                            <>
-                              <Flame className="w-3 h-3" />
-                              MAX
-                            </>
-                          ) : (
-                            isPt ? 'FIXA' : 'EXACT'
-                          )}
-                        </button>
-                      )}
+                      <button
+                        onClick={() =>
+                          updateTarget(tg.id, {
+                            mode: tg.mode === 'exact' ? 'maximize' : 'exact',
+                          })
+                        }
+                        title={
+                          isPt
+                            ? 'Alternar entre Meta Fixa e Maximizar com os recursos disponíveis'
+                            : 'Toggle Exact Target vs Maximize from available resources'
+                        }
+                        className={`flex items-center gap-1 px-2 py-1 rounded text-[10px] font-mono border cursor-pointer shrink-0 ${
+                          tg.mode === 'maximize'
+                            ? 'bg-orange-500/20 border-orange-500/50 text-orange-300'
+                            : 'bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        {tg.mode === 'maximize' ? (
+                          <>
+                            <Flame className="w-3 h-3" />
+                            MAX
+                          </>
+                        ) : (
+                          isPt ? 'FIXA' : 'EXACT'
+                        )}
+                      </button>
 
                       {tg.mode === 'maximize' ? (
                         <div className="flex-1 flex items-center justify-between bg-slate-950/70 border border-slate-800 rounded px-2 py-1 text-xs font-mono">
                           <span className="text-slate-400">{isPt ? 'Máximo:' : 'Max:'}</span>
                           <span className="text-emerald-400 font-semibold">
-                            {solvedOut ? `${solvedOut.ratePerMin.toFixed(1)}/m` : '—'}
+                            {isPower
+                              ? solvedPowerMW !== undefined
+                                ? `${Math.round(solvedPowerMW)} MW`
+                                : '—'
+                              : solvedOut
+                              ? `${solvedOut.ratePerMin.toFixed(1)}/m`
+                              : '—'}
                           </span>
                         </div>
                       ) : (
@@ -245,34 +250,98 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
             <div className="space-y-1.5">
               {activeFactory.resourceLimits.map((rl) => {
                 const it = GAME_DATA.items[rl.itemId];
+                const isSolid = it?.form === 'solid';
+                const minerNormal = getMinerNormalRate(profile.maxMinerMk);
+                const beltCap = getBeltCapacity(profile.maxBeltMk);
+                const purity = rl.purity ?? 'pure';
+                const perNode = Math.min(
+                  beltCap,
+                  minerNormal * (purity === 'pure' ? 2 : purity === 'impure' ? 0.5 : 1)
+                );
+                const nodesEst = rl.nodeCount ?? Math.max(1, Math.round(rl.maxPerMin / Math.max(1, perNode)));
+
                 return (
                   <div
                     key={rl.itemId}
-                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800 text-xs"
+                    className="p-2 rounded bg-slate-900 border border-slate-800 text-xs space-y-1.5"
                   >
-                    <span className="text-slate-200 truncate">{t(it?.name, locale)}</span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <input
-                        type="number"
-                        min={0}
-                        step={30}
-                        value={rl.maxPerMin}
-                        onChange={(e) =>
-                          setResourceLimit({
-                            ...rl,
-                            maxPerMin: Math.max(0, Number(e.target.value) || 0),
-                          })
-                        }
-                        className="w-16 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-right font-mono text-xs text-sky-300 focus:outline-none"
-                      />
-                      <span className="text-[10px] font-mono text-slate-500">/m</span>
-                      <button
-                        onClick={() => removeResourceLimit(rl.itemId)}
-                        className="text-slate-500 hover:text-rose-400 cursor-pointer"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-200 truncate flex items-center gap-1.5 font-medium">
+                        <ItemIcon itemId={rl.itemId} size={13} className="shrink-0" />
+                        {t(it?.name, locale)}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <input
+                          type="number"
+                          min={0}
+                          step={30}
+                          value={rl.maxPerMin}
+                          onChange={(e) =>
+                            setResourceLimit({
+                              ...rl,
+                              nodeCount: undefined,
+                              maxPerMin: Math.max(0, Number(e.target.value) || 0),
+                            })
+                          }
+                          className="w-16 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-right font-mono text-xs text-sky-300 focus:outline-none"
+                        />
+                        <span className="text-[10px] font-mono text-slate-500">/m</span>
+                        <button
+                          onClick={() => removeResourceLimit(rl.itemId)}
+                          className="text-slate-500 hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
+
+                    {isSolid && (
+                      <div className="flex items-center justify-between gap-1 text-[10px] font-mono">
+                        <div className="flex items-center gap-1">
+                          {[1, 2, 3, 4].map((cnt) => (
+                            <button
+                              key={cnt}
+                              onClick={() =>
+                                setResourceLimit({
+                                  ...rl,
+                                  nodeCount: cnt,
+                                  purity,
+                                  maxPerMin: cnt * perNode,
+                                })
+                              }
+                              className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                                nodesEst === cnt
+                                  ? 'bg-sky-500/25 text-sky-200 border border-sky-500/40'
+                                  : 'bg-slate-950 text-slate-400 border border-slate-800 hover:text-slate-200'
+                              }`}
+                            >
+                              {cnt}×
+                            </button>
+                          ))}
+                        </div>
+                        <select
+                          value={purity}
+                          onChange={(e) => {
+                            const nextP = e.target.value as 'impure' | 'normal' | 'pure';
+                            const nextPerNode = Math.min(
+                              beltCap,
+                              minerNormal * (nextP === 'pure' ? 2 : nextP === 'impure' ? 0.5 : 1)
+                            );
+                            setResourceLimit({
+                              ...rl,
+                              purity: nextP,
+                              nodeCount: nodesEst,
+                              maxPerMin: nodesEst * nextPerNode,
+                            });
+                          }}
+                          className="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-amber-300 cursor-pointer focus:outline-none"
+                        >
+                          <option value="pure">{isPt ? 'Puro' : 'Pure'} ({Math.min(beltCap, minerNormal * 2)}/m)</option>
+                          <option value="normal">Normal ({Math.min(beltCap, minerNormal)}/m)</option>
+                          <option value="impure">{isPt ? 'Impuro' : 'Impure'} ({Math.min(beltCap, minerNormal * 0.5)}/m)</option>
+                        </select>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -393,6 +462,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
                   {solveResult.netPowerMW >= 0 ? '+' : ''}
                   {solveResult.netPowerMW.toFixed(1)} MW
                 </div>
+                {solveResult.totalPowerProductionMW > 0 && (
+                  <div className="text-[9.5px] font-mono text-slate-400 mt-0.5">
+                    +{Math.round(solveResult.totalPowerProductionMW)} / -{Math.round(solveResult.totalPowerConsumptionMW)} MW
+                  </div>
+                )}
               </div>
               <div className="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800">
                 <div className="text-[10px] font-mono text-slate-400 uppercase flex items-center justify-between">

@@ -111,6 +111,29 @@ export const MachineGlyph: React.FC<{
           <circle cx="12" cy="12" r="2.2" fill="#c084fc" />
         </>
       )}
+      {(machineId === 'Build_MinerMk1_C' ||
+        machineId === 'Build_MinerMk2_C' ||
+        machineId === 'Build_MinerMk3_C') && (
+        <>
+          <rect x="4" y="4" width="16" height="8" rx="1.5" fill="#1e293b" stroke={accent} strokeWidth="1.5" />
+          <polygon points="7,12 17,12 12,21" fill="#0f172a" stroke={accent} strokeWidth="1.5" />
+          <line x1="9" y1="15" x2="15" y2="15" stroke="#fbbf24" strokeWidth="1.3" />
+          <line x1="10.5" y1="18" x2="13.5" y2="18" stroke="#fbbf24" strokeWidth="1.3" />
+        </>
+      )}
+      {machineId === 'Build_WaterPump_C' && (
+        <>
+          <circle cx="12" cy="12" r="8.5" fill="#0c2d48" stroke="#22d3ee" strokeWidth="1.6" />
+          <path d="M12 6.5C12 6.5 8.5 10.5 8.5 13a3.5 3.5 0 0 0 7 0c0-2.5-3.5-6.5-3.5-6.5Z" fill="#22d3ee" fillOpacity="0.45" stroke="#38bdf8" strokeWidth="1.2" />
+        </>
+      )}
+      {machineId === 'Build_OilPump_C' && (
+        <>
+          <path d="M5 20L10 5h4l5 15" fill="#1e293b" stroke="#a855f7" strokeWidth="1.5" />
+          <line x1="4" y1="9" x2="20" y2="6" stroke="#f59e0b" strokeWidth="1.8" strokeLinecap="round" />
+          <circle cx="12" cy="14" r="2.2" fill="#a855f7" />
+        </>
+      )}
       {![
         'Build_SmelterMk1_C',
         'Build_FoundryMk1_C',
@@ -126,6 +149,11 @@ export const MachineGlyph: React.FC<{
         'Build_HadronCollider_C',
         'Build_Converter_C',
         'Build_QuantumEncoder_C',
+        'Build_MinerMk1_C',
+        'Build_MinerMk2_C',
+        'Build_MinerMk3_C',
+        'Build_WaterPump_C',
+        'Build_OilPump_C',
       ].includes(machineId) && (
         <>
           <rect x="4" y="5" width="16" height="14" rx="2" fill="#1e293b" stroke={accent} strokeWidth="1.5" />

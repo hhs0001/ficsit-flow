@@ -33,8 +33,12 @@ export function generateBuildGuideSteps(
   const steps: BuildGuideStep[] = [];
   let num = 1;
 
-  // 1. Raw Extraction steps first
+  // 1. Raw Extraction steps (only for resources that do NOT have a synthesized Extractor block)
+  const hasExtractorBlock = new Set(
+    solveResult.nodes.filter((n) => n.isExtractorNode && n.extractedItemId).map((n) => n.extractedItemId!)
+  );
   for (const rr of solveResult.rawResources) {
+    if (hasExtractorBlock.has(rr.itemId)) continue;
     const it = GAME_DATA.items[rr.itemId];
     const isFluid = it?.form !== 'solid';
     const opts = translateResourceNodes(
@@ -105,6 +109,7 @@ export function generateBuildGuideSteps(
 
     const machine = GAME_DATA.machines[node.machineId];
     const recipe = GAME_DATA.recipes[node.recipeId];
+    const extItem = node.extractedItemId ? GAME_DATA.items[node.extractedItemId] : undefined;
 
     for (const rs of mf.rowSummaries) {
       const rowSlots = mf.machines.filter((m) => m.rowIndex === rs.rowIndex);
@@ -116,20 +121,30 @@ export function generateBuildGuideSteps(
           return `${i.ratePerMin.toFixed(0)} ${nm} (${tag})`;
         })
         .join(' + ');
+      const outSummary = rs.outputs
+        .map((o) => {
+          const nm = t(GAME_DATA.items[o.itemId]?.name, locale);
+          const tag = o.form === 'solid' ? `Mk.${o.mk}` : `P${o.mk}`;
+          return `→ ${o.ratePerMin.toFixed(0)} ${nm} (${tag})`;
+        })
+        .join(' + ');
 
       steps.push({
         id: `step-${recipeId}-r${rs.rowIndex}`,
         stepNumber: num++,
-        kind: 'row',
+        kind: node.isExtractorNode ? 'extraction' : 'row',
         recipeId,
         machineId: node.machineId,
-        title: node.isPowerNode
+        itemId: node.extractedItemId,
+        title: node.isExtractorNode
+          ? `${rs.machineCount}× ${t(machine?.name, locale)} (${t(extItem?.name, locale)})`
+          : node.isPowerNode
           ? `${rs.machineCount}× ${t(recipe?.name, locale)}`
           : `${rs.machineCount}× ${t(machine?.name, locale)} — ${t(recipe?.name, locale)}`,
         subtitle: `${isPt ? 'Fileira' : 'Row'} ${rs.rowIndex + 1}/${mf.rowSummaries.length} · Clock ${clocks}${
-          mf.style === 'balancer' ? ' · Load Balancer' : ''
+          mf.style === 'balancer' && !node.isExtractorNode ? ' · Load Balancer' : ''
         }`,
-        logisticsSummary: inSummary,
+        logisticsSummary: inSummary || outSummary,
         checkKeys: rowSlots.map((s) => s.id),
       });
     }

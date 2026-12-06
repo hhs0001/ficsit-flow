@@ -146,7 +146,13 @@ export function computeOptimalRowPartition(
 
   for (const out of node.outputs) {
     const isFluid = gameData.items[out.itemId]?.form !== 'solid';
-    const cap = isFluid ? maxPipe : maxBelt;
+    // For Water Extractors on Pipe Mk.1 (300 m³/m), align to 2 extractors/row (240 m³/m = 80% load, zero sloshing!)
+    const cap =
+      node.isExtractorNode && out.itemId === 'Desc_Water_C' && maxPipe === 300
+        ? 240
+        : isFluid
+        ? maxPipe
+        : maxBelt;
     const perMachineAtMax = out.ratePerMin * (maxClock / totalClockSum);
     if (perMachineAtMax > 1e-6) {
       const limit = Math.max(1, Math.floor(cap / perMachineAtMax + 1e-6));
@@ -322,11 +328,13 @@ export function buildManifoldLayout(
       ? PADDING_X + inputSpineLanes.length * SPINE_LANE_SPACING + SPINE_TO_ROW_GAP
       : PADDING_X;
 
-  // Group outputs onto right spine lanes
+  // Group outputs onto right spine lanes (keeping 1 distinct colored output lane per pipe/belt!)
   const outputSpineLanes: ManifoldLayout['outputSpineLanes'] = [];
   for (const out of orderedOutputs) {
     const form = gameData.items[out.itemId]?.form ?? 'solid';
-    const maxCap = form === 'solid' ? maxBeltCap : maxPipeCap;
+    const rawCap = form === 'solid' ? maxBeltCap : maxPipeCap;
+    const maxCap =
+      node.isExtractorNode && out.itemId === 'Desc_Water_C' && rawCap === 300 ? 240 : rawCap;
     let currentRows: number[] = [];
     let currentRate = 0;
 
@@ -792,6 +800,7 @@ export function buildManifoldLayout(
       const laneIdx = outputSpineLanes.findIndex(
         (l) => l.itemId === out.itemId && l.rowIndices.includes(rIdx)
       );
+      const outLaneNum = laneIdx >= 0 ? laneIdx + 1 : 1;
       const spineX = laneIdx >= 0 ? outputSpineLanes[laneIdx].x : totalWidth - PADDING_X;
 
       let accumRate = 0;
@@ -810,6 +819,7 @@ export function buildManifoldLayout(
           id: `seg_${segId++}`,
           itemId: out.itemId,
           form,
+          laneNumber: outLaneNum,
           x1: port.x,
           y1: port.y,
           x2: port.x,
@@ -834,6 +844,7 @@ export function buildManifoldLayout(
             id: `j_${juncId++}`,
             kind,
             role: 'row',
+            laneNumbers: [outLaneNum],
             itemId: out.itemId,
             form,
             x: port.x,
@@ -857,6 +868,7 @@ export function buildManifoldLayout(
           id: `seg_${segId++}`,
           itemId: out.itemId,
           form,
+          laneNumber: outLaneNum,
           x1: port.x,
           y1: channelY,
           x2: nextX,
@@ -982,6 +994,7 @@ export function buildManifoldLayout(
         id: `seg_${segId++}`,
         itemId: lane.itemId,
         form: lane.form,
+        laneNumber: laneIdx + 1,
         x1: lane.x,
         y1: tap.y,
         x2: lane.x,

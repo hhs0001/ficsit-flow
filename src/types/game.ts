@@ -142,6 +142,9 @@ export interface ProductionTarget {
 export interface ResourceLimit {
   itemId: string;
   maxPerMin: number; // -1 = unlimited (map cap)
+  /** Optional node count & purity metadata for UI clarity (e.g. 2x Pure @ 120/m) */
+  nodeCount?: number;
+  purity?: 'impure' | 'normal' | 'pure';
   /** Optional imported surplus from another factory */
   fromFactoryId?: string;
 }
@@ -179,6 +182,8 @@ export interface SolvedNode {
   inputs: { itemId: string; ratePerMin: number }[];
   outputs: { itemId: string; ratePerMin: number }[];
   isPowerNode: boolean;
+  isExtractorNode?: boolean;
+  extractedItemId?: string;
 }
 
 export interface SolvedEdge {

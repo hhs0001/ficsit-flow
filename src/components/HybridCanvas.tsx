@@ -807,11 +807,29 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
               if (!solvedNode) return null;
               const recipe = GAME_DATA.recipes[solvedNode.recipeId];
               const machine = GAME_DATA.machines[solvedNode.machineId];
+              const extItem = solvedNode.extractedItemId
+                ? GAME_DATA.items[solvedNode.extractedItemId]
+                : undefined;
               const mf = manifolds[solvedNode.recipeId];
               const blockFp = footprint?.blocks[solvedNode.recipeId];
               const powerLabel = solvedNode.isPowerNode
                 ? `+${Math.round(solvedNode.powerProductionMW)} MW`
-                : `${solvedNode.powerConsumptionMW.toFixed(1)} MW`;
+                : `-${solvedNode.powerConsumptionMW.toFixed(1)} MW`;
+              const displayTitle = solvedNode.isExtractorNode
+                ? `${t(machine?.name, locale)} — ${t(extItem?.name, locale)}`
+                : solvedNode.isPowerNode
+                ? t(recipe?.name, locale)
+                : `${t(machine?.name, locale)} — ${t(recipe?.name, locale)}`;
+              const displaySubtitle = solvedNode.isExtractorNode
+                ? `${t(extItem?.name, locale)} (${formatRate(solvedNode.outputs[0]?.ratePerMin ?? 0)}${
+                    extItem?.form === 'solid' ? '/m' : ' m³/m'
+                  })`
+                : `${t(recipe?.name, locale)}${recipe?.isAlternate ? ' ★' : ''}`;
+              const blockBorderColor = solvedNode.isPowerNode
+                ? '#10b981'
+                : solvedNode.isExtractorNode
+                ? '#38bdf8'
+                : '#334155';
 
               if (!n.expanded || !mf) {
                 return (
@@ -821,7 +839,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                       height={n.height}
                       rx={12}
                       fill="#111926"
-                      stroke={solvedNode.isPowerNode ? '#10b981' : '#334155'}
+                      stroke={blockBorderColor}
                       strokeWidth={1.5}
                     />
                     <path
@@ -832,7 +850,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                     <text
                       x={38}
                       y={21}
-                      fill="#f59e0b"
+                      fill={solvedNode.isExtractorNode ? '#38bdf8' : '#f59e0b'}
                       fontSize={12}
                       fontFamily="JetBrains Mono, monospace"
                       fontWeight={700}
@@ -843,8 +861,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                       {t(machine?.name, locale).slice(0, 17)}
                     </text>
                     <text x={12} y={52} fill="#cbd5e1" fontSize={11} fontWeight={500}>
-                      {t(recipe?.name, locale).slice(0, 28)}
-                      {recipe?.isAlternate ? ' ★' : ''}
+                      {displaySubtitle.slice(0, 28)}
                     </text>
                     <text
                       x={12}
@@ -887,7 +904,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                     height={mf.totalHeight}
                     rx={14}
                     fill="#0e141d"
-                    stroke={solvedNode.isPowerNode ? '#10b981' : '#334155'}
+                    stroke={blockBorderColor}
                     strokeWidth={1.6}
                   />
                   <path
@@ -910,9 +927,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                           {solvedNode.machineCount}×
                         </span>
                         <span className="font-semibold text-xs text-slate-100 truncate">
-                          {solvedNode.isPowerNode
-                            ? t(recipe?.name, locale)
-                            : `${t(machine?.name, locale)} — ${t(recipe?.name, locale)}`}
+                          {displayTitle}
                         </span>
                         <span
                           className={`font-mono text-[11px] font-semibold shrink-0 ${

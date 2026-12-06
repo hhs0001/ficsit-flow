@@ -39,8 +39,16 @@ describe('HiGHS Production Solver', () => {
     const res = await solveFactory(config, profile);
     expect(res.status).toBe('optimal');
     expect(res.totalPowerProductionMW).toBeCloseTo(1200, 1);
-    expect(res.nodes).toHaveLength(1);
-    expect(res.nodes[0].machineCount).toBe(16);
+    // 3 end-to-end blocks: 16x Coal Generator + 2x Miner Mk.2 + 6x Water Extractor
+    expect(res.nodes).toHaveLength(3);
+    const coalGen = res.nodes.find((n) => n.isPowerNode)!;
+    const coalMiner = res.nodes.find((n) => n.recipeId === 'EXTNODE:Desc_Coal_C')!;
+    const waterPump = res.nodes.find((n) => n.recipeId === 'EXTNODE:Desc_Water_C')!;
+    expect(coalGen.machineCount).toBe(16);
+    expect(coalMiner.machineCount).toBe(2);
+    expect(waterPump.machineCount).toBe(6);
+    // Real net power accounts for 2x15MW Miners + 6x20MW Water Extractors = 150MW
+    expect(res.netPowerMW).toBeCloseTo(1050, 1);
 
     const coal = res.rawResources.find((r) => r.itemId === 'Desc_Coal_C');
     const water = res.rawResources.find((r) => r.itemId === 'Desc_Water_C');
@@ -53,6 +61,27 @@ describe('HiGHS Production Solver', () => {
     expect(coalEdge?.parallelLines).toBe(2);
     expect(waterEdge?.parallelLines).toBe(3);
     expect(res.warnings.some((w) => w.code === 'PIPE_SPLIT_REQUIRED')).toBe(true);
+  });
+
+  it('maximizes Coal Power MW from 2x Pure Coal nodes (240/min)', async () => {
+    const profile = { ...createProfileForPhase(2), maxBeltMk: 2 as const, maxPipeMk: 1 as const };
+    const config = baseConfig({
+      targets: [
+        {
+          id: 't1',
+          kind: 'power',
+          itemId: 'Desc_Coal_C',
+          powerRecipeId: 'Power_Build_GeneratorCoal_C_Desc_Coal_C',
+          mode: 'maximize',
+          ratePerMin: 1,
+        },
+      ],
+      resourceLimits: [{ itemId: 'Desc_Coal_C', maxPerMin: 240, nodeCount: 2, purity: 'pure' }],
+    });
+
+    const res = await solveFactory(config, profile);
+    expect(res.status).toBe('optimal');
+    expect(res.totalPowerProductionMW).toBeCloseTo(1200, 1);
   });
 
   it('maximizes Steel Beam production given limited Iron and Coal', async () => {

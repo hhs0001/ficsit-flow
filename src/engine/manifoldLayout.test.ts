@@ -35,7 +35,11 @@ describe('Smart Manifold Layout & Footprint Engine', () => {
 
     const solved = await solveFactory(config, profile);
     expect(solved.status).toBe('optimal');
-    const coalNode = solved.nodes[0];
+    const coalNode = solved.nodes.find((n) => n.isPowerNode)!;
+    const waterExtNode = solved.nodes.find((n) => n.recipeId === 'EXTNODE:Desc_Water_C')!;
+    const coalMinerNode = solved.nodes.find((n) => n.recipeId === 'EXTNODE:Desc_Coal_C')!;
+    expect(computeOptimalRowPartition(waterExtNode, profile)).toEqual([2, 2, 2]);
+    expect(computeOptimalRowPartition(coalMinerNode, profile)).toEqual([1, 1]);
 
     const rows = computeOptimalRowPartition(coalNode, profile);
     expect(rows).toEqual([6, 6, 4]);
@@ -99,9 +103,20 @@ describe('Smart Manifold Layout & Footprint Engine', () => {
     expect(balanced.warmUpSeconds).toBe(0);
     expect(balanced.splitterCount).toBeGreaterThan(0);
 
-    // Guided Build Steps produces extraction steps + 3 row steps
-    const steps = generateBuildGuideSteps(solved, profile, { [coalNode.recipeId]: mf }, 'pt-BR');
-    expect(steps.filter((s) => s.kind === 'extraction')).toHaveLength(2);
+    // Guided Build Steps produces extractor row steps (2 coal miner rows + 3 water extractor rows) + 3 coal gen row steps
+    const waterMf = buildManifoldLayout(waterExtNode, profile);
+    const coalMinerMf = buildManifoldLayout(coalMinerNode, profile);
+    const steps = generateBuildGuideSteps(
+      solved,
+      profile,
+      {
+        [coalNode.recipeId]: mf,
+        [waterExtNode.recipeId]: waterMf,
+        [coalMinerNode.recipeId]: coalMinerMf,
+      },
+      'pt-BR'
+    );
+    expect(steps.filter((s) => s.kind === 'extraction')).toHaveLength(5);
     expect(steps.filter((s) => s.kind === 'row')).toHaveLength(3);
   });
 });

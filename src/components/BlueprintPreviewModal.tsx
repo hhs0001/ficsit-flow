@@ -35,6 +35,10 @@ export const BlueprintPreviewModal: React.FC<BlueprintPreviewModalProps> = ({
 
   const machine = GAME_DATA.machines[node.machineId];
   const recipe = GAME_DATA.recipes[node.recipeId];
+  const extItem = node.extractedItemId ? GAME_DATA.items[node.extractedItemId] : undefined;
+  const subLabel = recipe
+    ? `${t(machine?.name, locale)} — ${t(recipe.name, locale)}`
+    : `${t(machine?.name, locale)} — ${t(extItem?.name, locale)}`;
 
   const halfM = plan.designerMeters / 2;
   const viewSize = 460;
@@ -252,7 +256,7 @@ export const BlueprintPreviewModal: React.FC<BlueprintPreviewModalProps> = ({
                   {plan.blueprintName}
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  {t(machine?.name, locale)} — {t(recipe?.name, locale)}
+                  {subLabel}
                 </p>
               </div>
               <button
