@@ -4,6 +4,7 @@ import { solveFactory } from './solver';
 import { buildManifoldLayout, computeOptimalRowPartition } from './manifoldLayout';
 import { calculateFactoryFootprintAndBom } from './footprint';
 import { computeMacroLayout } from './macroLayout';
+import { routeCrossSectionBelts } from './crossSectionRouter';
 import { generateBuildGuideSteps } from './buildGuide';
 import type { FactoryConfig } from '../types/game';
 
@@ -118,5 +119,91 @@ describe('Smart Manifold Layout & Footprint Engine', () => {
     );
     expect(steps.filter((s) => s.kind === 'extraction')).toHaveLength(5);
     expect(steps.filter((s) => s.kind === 'row')).toHaveLength(3);
+
+    // Every boundary output port exits cleanly on the right edge (x === totalWidth), NEVER dead-ending at bottom!
+    for (const m of [mf, waterMf, coalMinerMf]) {
+      for (const p of m.outputPorts) {
+        expect(p.x).toBe(m.totalWidth);
+        expect(p.y).toBeLessThan(m.totalHeight);
+      }
+      for (const s of m.segments) {
+        expect(s.y2).toBeLessThan(m.totalHeight);
+      }
+      // Every input port enters on left edge (x === 0) with strictly distinct Y coordinates
+      const inYs = m.inputPorts.map((p) => Math.round(p.y));
+      expect(new Set(inYs).size).toBe(inYs.length);
+    }
+    expect(coalMinerMf.outputPorts).toHaveLength(2);
+    expect(waterMf.outputPorts).toHaveLength(3);
+    expect(mf.inputPorts).toHaveLength(5); // 2 Coal + 3 Water
+
+    // Cross-section router connects 2 Coal lanes + 3 Water lanes directly port-to-port!
+    const fullMacro = await computeMacroLayout(
+      solved,
+      new Set([coalNode.recipeId, waterExtNode.recipeId, coalMinerNode.recipeId]),
+      {
+        [coalNode.recipeId]: mf,
+        [waterExtNode.recipeId]: waterMf,
+        [coalMinerNode.recipeId]: coalMinerMf,
+      }
+    );
+    const routed = routeCrossSectionBelts(fullMacro, {
+      [coalNode.recipeId]: mf,
+      [waterExtNode.recipeId]: waterMf,
+      [coalMinerNode.recipeId]: coalMinerMf,
+    }, profile);
+    expect(routed.segments.filter((s) => s.itemId === 'Desc_Coal_C').length).toBeGreaterThanOrEqual(2);
+    expect(routed.segments.filter((s) => s.itemId === 'Desc_Water_C').length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('routes Modular Frame 2.5/min with zero dead-end belts and explicit corridor DIV splitters', async () => {
+    const profile = { ...createProfileForPhase(2), maxBeltMk: 2 as const, maxPipeMk: 1 as const };
+    const config: FactoryConfig = {
+      id: 'mod-frame',
+      name: 'Modular Frame 2.5/min',
+      targets: [
+        {
+          id: 't-mf',
+          kind: 'item',
+          itemId: 'Desc_ModularFrame_C',
+          mode: 'exact',
+          ratePerMin: 2.5,
+        },
+      ],
+      resourceLimits: [],
+      externalInputs: [],
+      objective: 'resources',
+      autoUnderclock: true,
+      manifoldStyle: 'manifold',
+      clockOverrides: {},
+      somersloopOverrides: {},
+      builtChecklist: {},
+    };
+
+    const solved = await solveFactory(config, profile);
+    expect(solved.status).toBe('optimal');
+
+    const mfs: Record<string, ReturnType<typeof buildManifoldLayout>> = {};
+    for (const n of solved.nodes) {
+      mfs[n.recipeId] = buildManifoldLayout(n, profile);
+      // No segment should ever terminate at the bottom border of a section
+      for (const seg of mfs[n.recipeId].segments) {
+        expect(seg.y2).toBeLessThan(mfs[n.recipeId].totalHeight);
+      }
+      // Every non-power section outputs cleanly on the right edge
+      expect(mfs[n.recipeId].outputPorts.every((p) => p.x === mfs[n.recipeId].totalWidth)).toBe(true);
+    }
+
+    const macro = await computeMacroLayout(
+      solved,
+      new Set(solved.nodes.map((n) => n.recipeId)),
+      mfs
+    );
+    const routed = routeCrossSectionBelts(macro, mfs, profile);
+
+    // Iron Ingot (Smelter -> Plates + Rods) and Iron Rod (Rods -> Screws + Modular Frame) each get an explicit corridor DIV!
+    const splitters = routed.junctions.filter((j) => j.kind === 'splitter');
+    expect(splitters.some((j) => j.itemId === 'Desc_IronIngot_C')).toBe(true);
+    expect(splitters.some((j) => j.itemId === 'Desc_IronRod_C')).toBe(true);
   });
 });

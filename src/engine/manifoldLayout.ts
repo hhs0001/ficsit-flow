@@ -28,8 +28,30 @@ export interface ManifoldSegment {
   mk: number;
   showMkBadge: boolean;
   utilization: number; // 0..1
-  channelType: 'input-spine' | 'input-bus' | 'input-drop' | 'output-drop' | 'output-bus' | 'output-spine';
+  channelType:
+    | 'input-entry'
+    | 'input-spine'
+    | 'input-bus'
+    | 'input-drop'
+    | 'output-drop'
+    | 'output-bus'
+    | 'output-spine'
+    | 'output-exit';
   rowIndex: number;
+}
+
+export interface ManifoldBoundaryPort {
+  id: string;
+  itemId: string;
+  form: ItemForm;
+  laneNumber: number;
+  ratePerMin: number;
+  mk: number;
+  /** Local X coordinate on section border (0 for inputs, totalWidth for outputs) */
+  x: number;
+  /** Local Y coordinate on section border */
+  y: number;
+  primaryRowIndex: number;
 }
 
 export interface ManifoldJunctionNode {
@@ -92,13 +114,26 @@ export interface ManifoldLayout {
     itemId: string;
     form: ItemForm;
     laneNumber: number;
+    primaryRowIndex: number;
     rowAllocations: { rowIndex: number; ratePerMin: number }[];
     rowIndices: number[];
     ratePerMin: number;
     x: number;
     mk: number;
   }[];
-  outputSpineLanes: { itemId: string; form: ItemForm; rowIndices: number[]; ratePerMin: number; x: number; mk: number }[];
+  outputSpineLanes: {
+    itemId: string;
+    form: ItemForm;
+    laneNumber: number;
+    rowIndices: number[];
+    ratePerMin: number;
+    x: number;
+    mk: number;
+  }[];
+  /** Exact physical entry ports on the left border (x = 0) of this section */
+  inputPorts: ManifoldBoundaryPort[];
+  /** Exact physical exit ports on the right border (x = totalWidth) of this section */
+  outputPorts: ManifoldBoundaryPort[];
 }
 
 // Crisp, generous layout constants (in SVG logical pixels) so nothing ever overlaps!
@@ -304,11 +339,13 @@ export function buildManifoldLayout(
         form === 'solid'
           ? getMinRequiredBeltMk(rate, profile.maxBeltMk)
           : getMinRequiredPipeMk(rate, profile.maxPipeMk);
+      const primaryRowIndex = allocs[k][0]?.rowIndex ?? Math.min(k, Math.max(0, rowRem.length - 1));
       const rowAllocs = allocs[k].sort((a, b) => a.rowIndex - b.rowIndex);
       inputSpineLanes.push({
         itemId: inp.itemId,
         form,
         laneNumber: k + 1,
+        primaryRowIndex,
         rowAllocations: rowAllocs,
         rowIndices: rowAllocs.map((a) => a.rowIndex),
         ratePerMin: rate,
@@ -318,17 +355,35 @@ export function buildManifoldLayout(
     }
   }
 
-  // Assign X coordinates to left spine lanes
+  // Only allocate a wide vertical left spine channel when at least one lane splits across rows or merges into a row
+  const hasRowMultiFeed = rowSummaries.some((_, rIdx) =>
+    orderedInputs.some(
+      (inp) =>
+        inputSpineLanes.filter(
+          (l) =>
+            l.itemId === inp.itemId &&
+            l.rowAllocations.some((a) => a.rowIndex === rIdx && a.ratePerMin > 1e-4)
+        ).length > 1
+    )
+  );
+  const needsLeftSpine =
+    inputSpineLanes.some((l) => l.rowAllocations.length > 1) || hasRowMultiFeed;
+
+  // Assign X coordinates to left spine lanes (keep generous spacing when spine routing is active)
   inputSpineLanes.forEach((lane, idx) => {
-    lane.x = PADDING_X + idx * SPINE_LANE_SPACING + 16;
+    lane.x = needsLeftSpine
+      ? PADDING_X + 36 + idx * SPINE_LANE_SPACING
+      : PADDING_X + idx * SPINE_LANE_SPACING;
   });
 
-  const leftSpineWidth =
-    inputSpineLanes.length > 0
-      ? PADDING_X + inputSpineLanes.length * SPINE_LANE_SPACING + SPINE_TO_ROW_GAP
-      : PADDING_X;
+  const baseLeftWidth =
+    inputSpineLanes.length === 0
+      ? PADDING_X
+      : needsLeftSpine
+      ? PADDING_X + 36 + inputSpineLanes.length * SPINE_LANE_SPACING + SPINE_TO_ROW_GAP
+      : 78;
 
-  // Group outputs onto right spine lanes (keeping 1 distinct colored output lane per pipe/belt!)
+  // Group outputs onto right spine lanes (1-based laneNumber per item so every item starts cleanly at #1!)
   const outputSpineLanes: ManifoldLayout['outputSpineLanes'] = [];
   for (const out of orderedOutputs) {
     const form = gameData.items[out.itemId]?.form ?? 'solid';
@@ -337,6 +392,7 @@ export function buildManifoldLayout(
       node.isExtractorNode && out.itemId === 'Desc_Water_C' && rawCap === 300 ? 240 : rawCap;
     let currentRows: number[] = [];
     let currentRate = 0;
+    let itemLaneCounter = 0;
 
     for (const rs of rowSummaries) {
       const rRate = rs.outputs.find((o) => o.itemId === out.itemId)?.ratePerMin ?? 0;
@@ -345,9 +401,11 @@ export function buildManifoldLayout(
           form === 'solid'
             ? getMinRequiredBeltMk(currentRate, profile.maxBeltMk)
             : getMinRequiredPipeMk(currentRate, profile.maxPipeMk);
+        itemLaneCounter++;
         outputSpineLanes.push({
           itemId: out.itemId,
           form,
+          laneNumber: itemLaneCounter,
           rowIndices: currentRows,
           ratePerMin: Number(currentRate.toFixed(2)),
           x: 0,
@@ -365,9 +423,11 @@ export function buildManifoldLayout(
         form === 'solid'
           ? getMinRequiredBeltMk(currentRate, profile.maxBeltMk)
           : getMinRequiredPipeMk(currentRate, profile.maxPipeMk);
+      itemLaneCounter++;
       outputSpineLanes.push({
         itemId: out.itemId,
         form,
+        laneNumber: itemLaneCounter,
         rowIndices: currentRows,
         ratePerMin: Number(currentRate.toFixed(2)),
         x: 0,
@@ -376,20 +436,29 @@ export function buildManifoldLayout(
     }
   }
 
+  const needsRightSpine = outputSpineLanes.some((l) => l.rowIndices.length > 1);
   const maxMachinesInAnyRow = Math.max(...rowsPerGroup, 1);
   const machinesAreaWidth =
     maxMachinesInAnyRow * MACHINE_W + (maxMachinesInAnyRow - 1) * MACHINE_GAP_X;
 
-  outputSpineLanes.forEach((lane, idx) => {
-    lane.x = leftSpineWidth + machinesAreaWidth + SPINE_TO_ROW_GAP + idx * SPINE_LANE_SPACING;
-  });
-
-  const rightSpineWidth =
-    outputSpineLanes.length > 0
+  const baseRightWidth =
+    outputSpineLanes.length === 0
+      ? PADDING_X
+      : needsRightSpine
       ? SPINE_TO_ROW_GAP + outputSpineLanes.length * SPINE_LANE_SPACING + PADDING_X
-      : PADDING_X;
+      : 78;
 
-  const totalWidth = Math.max(360, leftSpineWidth + machinesAreaWidth + rightSpineWidth);
+  const naturalWidth = baseLeftWidth + machinesAreaWidth + baseRightWidth;
+  // Minimum 430px ensures headers (e.g. "2× Mineradora v.2 — Carvão") never clip
+  const totalWidth = Math.max(430, naturalWidth);
+  const extraCenterPad = Math.max(0, Math.round((totalWidth - naturalWidth) / 2));
+  const leftSpineWidth = needsLeftSpine ? baseLeftWidth : baseLeftWidth + extraCenterPad;
+
+  outputSpineLanes.forEach((lane, idx) => {
+    lane.x = needsRightSpine
+      ? leftSpineWidth + machinesAreaWidth + SPINE_TO_ROW_GAP + idx * SPINE_LANE_SPACING
+      : totalWidth;
+  });
 
   const machines: ManifoldMachineSlot[] = [];
   const junctions: ManifoldJunctionNode[] = [];
@@ -506,7 +575,8 @@ export function buildManifoldLayout(
 
       if (feedingLanes.length === 1) {
         const fl = feedingLanes[0];
-        rowEntryX = fl.lane.x;
+        // When no vertical spine is needed, enter directly from the left border (x = 0) straight into the row!
+        rowEntryX = needsLeftSpine ? fl.lane.x : 0;
         rowLaneNumber = fl.lane.laneNumber;
         rowSourceLanes = [fl.lane.laneNumber];
         const list = inputLaneRowTapY.get(fl.laneIdx) ?? [];
@@ -800,8 +870,11 @@ export function buildManifoldLayout(
       const laneIdx = outputSpineLanes.findIndex(
         (l) => l.itemId === out.itemId && l.rowIndices.includes(rIdx)
       );
-      const outLaneNum = laneIdx >= 0 ? laneIdx + 1 : 1;
-      const spineX = laneIdx >= 0 ? outputSpineLanes[laneIdx].x : totalWidth - PADDING_X;
+      const outLane = laneIdx >= 0 ? outputSpineLanes[laneIdx] : undefined;
+      const outLaneNum = outLane?.laneNumber ?? 1;
+      const isSingleTapOutLane = !outLane || outLane.rowIndices.length <= 1;
+      // If this output lane serves only 1 row, run straight out to the right border (x = totalWidth)!
+      const spineX = isSingleTapOutLane ? totalWidth : outLane.x;
 
       let accumRate = 0;
       let prevMk = -1;
@@ -893,71 +966,175 @@ export function buildManifoldLayout(
     currentY = machineTopY + MACHINE_H + outputChannelBlockH + ROW_GAP_Y;
   }
 
-  // 4. Draw clean vertical Spine Trunks on Left (Inputs) and Right (Outputs)
+  // 4. Draw continuous Left Entry + Bi-Directional Spine Trunks and Right Exit Ports!
+  const inputPorts: ManifoldBoundaryPort[] = [];
+  const outputPorts: ManifoldBoundaryPort[] = [];
+  const usedLeftPortYs: number[] = [];
+
   inputSpineLanes.forEach((lane, laneIdx) => {
-    const taps = inputLaneRowTapY.get(laneIdx) ?? [];
+    const taps = (inputLaneRowTapY.get(laneIdx) ?? []).sort((a, b) => a.y - b.y);
     if (taps.length === 0) return;
 
-    let rem = lane.ratePerMin;
-    // Start strictly BELOW the top spine header pill so the vertical line never cuts through the pill text!
-    let prevY = HEADER_HEIGHT + 21;
+    const primaryTap = taps.find((t) => t.rowIdx === lane.primaryRowIndex) ?? taps[0];
+    let entryY = primaryTap.y;
 
-    for (let tIdx = 0; tIdx < taps.length; tIdx++) {
-      const tap = taps[tIdx];
-      const segMk =
-        lane.form === 'solid'
-          ? getMinRequiredBeltMk(rem, profile.maxBeltMk)
-          : getMinRequiredPipeMk(rem, profile.maxPipeMk);
-      const cap = lane.form === 'solid' ? getBeltCapacity(segMk) : getPipeCapacity(segMk);
+    // Guarantee strictly distinct Y coordinates on the left boundary (x = 0)
+    while (usedLeftPortYs.some((uy) => Math.abs(uy - entryY) < 16)) {
+      entryY -= 18;
+    }
+    usedLeftPortYs.push(entryY);
 
-      segments.push({
-        id: `seg_${segId++}`,
+    inputPorts.push({
+      id: `in_${lane.itemId}_${lane.laneNumber}`,
+      itemId: lane.itemId,
+      form: lane.form,
+      laneNumber: lane.laneNumber,
+      ratePerMin: lane.ratePerMin,
+      mk: lane.mk,
+      x: 0,
+      y: entryY,
+      primaryRowIndex: lane.primaryRowIndex,
+    });
+
+    // When no left spine is needed, the row's input-bus already starts directly at x = 0!
+    if (!needsLeftSpine) return;
+
+    const entryMk =
+      lane.form === 'solid'
+        ? getMinRequiredBeltMk(lane.ratePerMin, profile.maxBeltMk)
+        : getMinRequiredPipeMk(lane.ratePerMin, profile.maxPipeMk);
+    const entryCap = lane.form === 'solid' ? getBeltCapacity(entryMk) : getPipeCapacity(entryMk);
+
+    // Horizontal entry belt/pipe straight from the left organizer border (x = 0) into lane.x
+    segments.push({
+      id: `seg_${segId++}`,
+      itemId: lane.itemId,
+      form: lane.form,
+      laneNumber: lane.laneNumber,
+      x1: 0,
+      y1: entryY,
+      x2: lane.x,
+      y2: entryY,
+      ratePerMin: Number(lane.ratePerMin.toFixed(2)),
+      mk: entryMk,
+      showMkBadge: false,
+      utilization: Number(Math.min(1, lane.ratePerMin / entryCap).toFixed(3)),
+      channelType: 'input-entry',
+      rowIndex: lane.primaryRowIndex,
+    });
+
+    const atEntry = taps.find((t) => Math.abs(t.y - entryY) < 0.5);
+    const above = taps.filter((t) => t.y < entryY - 0.5).sort((a, b) => b.y - a.y); // going UP
+    const below = taps.filter((t) => t.y > entryY + 0.5).sort((a, b) => a.y - b.y); // going DOWN
+
+    const localRate = atEntry?.rate ?? 0;
+    const upTotal = above.reduce((s, t) => s + t.rate, 0);
+    const downTotal = below.reduce((s, t) => s + t.rate, 0);
+    const outgoingBranches =
+      (localRate > 1e-4 ? 1 : 0) + (upTotal > 1e-4 ? 1 : 0) + (downTotal > 1e-4 ? 1 : 0);
+
+    if (outgoingBranches >= 2) {
+      const kind = lane.form === 'solid' ? 'splitter' : 'pipe-splitter';
+      if (kind === 'splitter') splitterCount++;
+      else pipeJunctionCount++;
+      const mainBranch = localRate > 1e-4 ? localRate : upTotal;
+      junctions.push({
+        id: `j_${juncId++}`,
+        kind,
+        role: 'spine-split',
+        laneNumbers: [lane.laneNumber],
+        itemId: lane.itemId,
+        form: lane.form,
+        x: lane.x,
+        y: entryY,
+        inRate: Number(lane.ratePerMin.toFixed(2)),
+        branchRate: Number(mainBranch.toFixed(2)),
+        outRate: Number(Math.max(0, lane.ratePerMin - mainBranch).toFixed(2)),
+        rowIndex: lane.primaryRowIndex,
+      });
+    }
+
+    // Helper to route a vertical spine branch (either UP or DOWN from entryY)
+    const routeVerticalBranch = (branchTaps: typeof taps, initialRate: number) => {
+      let rem = initialRate;
+      let prevY = entryY;
+      for (let tIdx = 0; tIdx < branchTaps.length; tIdx++) {
+        const tap = branchTaps[tIdx];
+        const segMk =
+          lane.form === 'solid'
+            ? getMinRequiredBeltMk(rem, profile.maxBeltMk)
+            : getMinRequiredPipeMk(rem, profile.maxPipeMk);
+        const cap = lane.form === 'solid' ? getBeltCapacity(segMk) : getPipeCapacity(segMk);
+
+        segments.push({
+          id: `seg_${segId++}`,
+          itemId: lane.itemId,
+          form: lane.form,
+          laneNumber: lane.laneNumber,
+          x1: lane.x,
+          y1: prevY,
+          x2: lane.x,
+          y2: tap.y,
+          ratePerMin: Number(rem.toFixed(2)),
+          mk: segMk,
+          showMkBadge: false,
+          utilization: Number(Math.min(1, rem / cap).toFixed(3)),
+          channelType: 'input-spine',
+          rowIndex: tap.rowIdx,
+        });
+
+        if (tIdx < branchTaps.length - 1) {
+          const kind = lane.form === 'solid' ? 'splitter' : 'pipe-splitter';
+          if (kind === 'splitter') splitterCount++;
+          else pipeJunctionCount++;
+          junctions.push({
+            id: `j_${juncId++}`,
+            kind,
+            role: 'spine-split',
+            laneNumbers: [lane.laneNumber],
+            itemId: lane.itemId,
+            form: lane.form,
+            x: lane.x,
+            y: tap.y,
+            inRate: Number(rem.toFixed(2)),
+            branchRate: Number(tap.rate.toFixed(2)),
+            outRate: Number(Math.max(0, rem - tap.rate).toFixed(2)),
+            rowIndex: tap.rowIdx,
+          });
+        }
+
+        rem = Math.max(0, rem - tap.rate);
+        prevY = tap.y;
+      }
+    };
+
+    if (below.length > 0) routeVerticalBranch(below, downTotal);
+    if (above.length > 0) routeVerticalBranch(above, upTotal);
+  });
+
+  const totalHeight = Math.max(185, currentY - ROW_GAP_Y + PADDING_BOTTOM);
+
+  outputSpineLanes.forEach((lane, laneIdx) => {
+    const taps = (outputLaneRowTapY.get(laneIdx) ?? []).sort((a, b) => a.y - b.y);
+    if (taps.length === 0) return;
+
+    if (taps.length === 1) {
+      // Single-row output already ran straight horizontally to x = totalWidth — NO dead-end drop!
+      outputPorts.push({
+        id: `out_${lane.itemId}_${lane.laneNumber}`,
         itemId: lane.itemId,
         form: lane.form,
         laneNumber: lane.laneNumber,
-        x1: lane.x,
-        y1: prevY,
-        x2: lane.x,
-        y2: tap.y,
-        ratePerMin: Number(rem.toFixed(2)),
-        mk: segMk,
-        showMkBadge: tIdx === 0,
-        utilization: Number(Math.min(1, rem / cap).toFixed(3)),
-        channelType: 'input-spine',
-        rowIndex: tap.rowIdx,
+        ratePerMin: lane.ratePerMin,
+        mk: lane.mk,
+        x: totalWidth,
+        y: taps[0].y,
+        primaryRowIndex: taps[0].rowIdx,
       });
-
-      if (tIdx < taps.length - 1) {
-        const kind = lane.form === 'solid' ? 'splitter' : 'pipe-splitter';
-        if (kind === 'splitter') splitterCount++;
-        else pipeJunctionCount++;
-        junctions.push({
-          id: `j_${juncId++}`,
-          kind,
-          role: 'spine-split',
-          laneNumbers: [lane.laneNumber],
-          itemId: lane.itemId,
-          form: lane.form,
-          x: lane.x,
-          y: tap.y,
-          inRate: Number(rem.toFixed(2)),
-          branchRate: Number(tap.rate.toFixed(2)),
-          outRate: Number(Math.max(0, rem - tap.rate).toFixed(2)),
-          rowIndex: tap.rowIdx,
-        });
-      }
-
-      rem = Math.max(0, rem - tap.rate);
-      prevY = tap.y;
+      return;
     }
-  });
 
-  const totalHeight = Math.max(200, currentY - ROW_GAP_Y + PADDING_BOTTOM);
-
-  outputSpineLanes.forEach((lane, laneIdx) => {
-    const taps = outputLaneRowTapY.get(laneIdx) ?? [];
-    if (taps.length === 0) return;
-
+    // Multi-row output lane: merge vertically down lane.x, then exit horizontally right to x = totalWidth!
     let accum = 0;
     for (let tIdx = 0; tIdx < taps.length; tIdx++) {
       const tap = taps[tIdx];
@@ -972,6 +1149,7 @@ export function buildManifoldLayout(
           id: `j_${juncId++}`,
           kind,
           role: 'spine-merge',
+          laneNumbers: [lane.laneNumber],
           itemId: lane.itemId,
           form: lane.form,
           x: lane.x,
@@ -983,29 +1161,59 @@ export function buildManifoldLayout(
         });
       }
 
-      const nextY = tIdx < taps.length - 1 ? taps[tIdx + 1].y : totalHeight;
       const segMk =
         lane.form === 'solid'
           ? getMinRequiredBeltMk(accum, profile.maxBeltMk)
           : getMinRequiredPipeMk(accum, profile.maxPipeMk);
       const cap = lane.form === 'solid' ? getBeltCapacity(segMk) : getPipeCapacity(segMk);
 
-      segments.push({
-        id: `seg_${segId++}`,
-        itemId: lane.itemId,
-        form: lane.form,
-        laneNumber: laneIdx + 1,
-        x1: lane.x,
-        y1: tap.y,
-        x2: lane.x,
-        y2: nextY,
-        ratePerMin: Number(accum.toFixed(2)),
-        mk: segMk,
-        showMkBadge: tIdx === taps.length - 1,
-        utilization: Number(Math.min(1, accum / cap).toFixed(3)),
-        channelType: 'output-spine',
-        rowIndex: tap.rowIdx,
-      });
+      if (tIdx < taps.length - 1) {
+        segments.push({
+          id: `seg_${segId++}`,
+          itemId: lane.itemId,
+          form: lane.form,
+          laneNumber: lane.laneNumber,
+          x1: lane.x,
+          y1: tap.y,
+          x2: lane.x,
+          y2: taps[tIdx + 1].y,
+          ratePerMin: Number(accum.toFixed(2)),
+          mk: segMk,
+          showMkBadge: false,
+          utilization: Number(Math.min(1, accum / cap).toFixed(3)),
+          channelType: 'output-spine',
+          rowIndex: tap.rowIdx,
+        });
+      } else {
+        // Exit horizontally from (lane.x, tap.y) right out of the section organizer to (totalWidth, tap.y)!
+        segments.push({
+          id: `seg_${segId++}`,
+          itemId: lane.itemId,
+          form: lane.form,
+          laneNumber: lane.laneNumber,
+          x1: lane.x,
+          y1: tap.y,
+          x2: totalWidth,
+          y2: tap.y,
+          ratePerMin: Number(accum.toFixed(2)),
+          mk: segMk,
+          showMkBadge: true,
+          utilization: Number(Math.min(1, accum / cap).toFixed(3)),
+          channelType: 'output-exit',
+          rowIndex: tap.rowIdx,
+        });
+        outputPorts.push({
+          id: `out_${lane.itemId}_${lane.laneNumber}`,
+          itemId: lane.itemId,
+          form: lane.form,
+          laneNumber: lane.laneNumber,
+          ratePerMin: lane.ratePerMin,
+          mk: lane.mk,
+          x: totalWidth,
+          y: tap.y,
+          primaryRowIndex: tap.rowIdx,
+        });
+      }
     }
   });
 
@@ -1048,5 +1256,7 @@ export function buildManifoldLayout(
     pipeJunctionCount,
     inputSpineLanes,
     outputSpineLanes,
+    inputPorts,
+    outputPorts,
   };
 }

@@ -21,6 +21,7 @@ import {
 import { GAME_DATA, t } from '../data/gameData';
 import { buildManifoldLayout, type ManifoldLayout } from '../engine/manifoldLayout';
 import { computeMacroLayout, type MacroGraphLayout } from '../engine/macroLayout';
+import { routeCrossSectionBelts } from '../engine/crossSectionRouter';
 import { calculateFactoryFootprintAndBom } from '../engine/footprint';
 import { generateBuildGuideSteps } from '../engine/buildGuide';
 import { usePlannerStore, type LayerFilter } from '../store/usePlannerStore';
@@ -48,9 +49,50 @@ function formatWarmUp(sec: number): string {
 }
 
 // Distinct high-contrast color palettes per physical main line (#1, #2, #3...)
-// so parallel belts and parallel water pipes crossing each other NEVER visually blend!
-const SOLID_LANE_PALETTE = ['#f59e0b', '#fb7185', '#eab308', '#e879f9', '#fb923c', '#a3e635'];
+// AND per material so multi-stage factories (Ore -> Ingot -> Plate/Rod -> Screw -> Frame)
+// are immediately readable at a glance without parallel lines ever blending!
+const SOLID_LANE_PALETTE = [
+  '#f59e0b', // amber
+  '#fb7185', // rose
+  '#38bdf8', // sky
+  '#a3e635', // lime
+  '#c084fc', // purple
+  '#2dd4bf', // teal
+  '#fb923c', // orange
+  '#facc15', // yellow
+];
 const FLUID_LANE_PALETTE = ['#22d3ee', '#818cf8', '#34d399', '#c084fc', '#38bdf8', '#60a5fa'];
+
+const SOLID_ITEM_BASE_OFFSET: Record<string, number> = {
+  Desc_Coal_C: 0, // #1 amber, #2 rose
+  Desc_OreIron_C: 6, // orange
+  Desc_IronIngot_C: 0, // amber
+  Desc_IronPlate_C: 2, // sky
+  Desc_IronRod_C: 1, // rose
+  Desc_IronScrew_C: 3, // lime
+  Desc_IronPlateReinforced_C: 4, // purple
+  Desc_ModularFrame_C: 5, // teal
+  Desc_SteelIngot_C: 2, // sky
+  Desc_SteelPlate_C: 5, // teal
+  Desc_SteelPipe_C: 4, // purple
+  Desc_Rotor_C: 1, // rose
+  Desc_Stator_C: 3, // lime
+  Desc_Motor_C: 7, // yellow
+};
+
+function getItemBaseOffset(itemId: string | undefined, isFluid: boolean): number {
+  if (!itemId) return 0;
+  if (isFluid) {
+    if (itemId === 'Desc_Water_C') return 0; // #1 cyan, #2 indigo, #3 emerald
+    let h = 0;
+    for (let i = 0; i < itemId.length; i++) h = (h * 31 + itemId.charCodeAt(i)) >>> 0;
+    return h % FLUID_LANE_PALETTE.length;
+  }
+  if (itemId in SOLID_ITEM_BASE_OFFSET) return SOLID_ITEM_BASE_OFFSET[itemId];
+  let h = 0;
+  for (let i = 0; i < itemId.length; i++) h = (h * 31 + itemId.charCodeAt(i)) >>> 0;
+  return h % SOLID_LANE_PALETTE.length;
+}
 
 function getLaneStrokeColor(
   isFluid: boolean,
@@ -59,14 +101,14 @@ function getLaneStrokeColor(
   itemId?: string,
   util = 0
 ): string {
+  const palette = isFluid ? FLUID_LANE_PALETTE : SOLID_LANE_PALETTE;
+  const baseOffset = getItemBaseOffset(itemId, isFluid);
   if (laneNumber !== undefined && laneNumber >= 1) {
-    const palette = isFluid ? FLUID_LANE_PALETTE : SOLID_LANE_PALETTE;
-    return palette[(laneNumber - 1) % palette.length];
+    return palette[(baseOffset + laneNumber - 1) % palette.length];
   }
   if (isFluid && util >= 0.95) return '#f97316';
-  if (itemId === 'Desc_Coal_C') return '#f59e0b';
-  if (isFluid) return baseColor || '#38bdf8';
-  return baseColor || '#22c55e';
+  if (itemId) return palette[baseOffset % palette.length];
+  return baseColor || (isFluid ? '#38bdf8' : '#22c55e');
 }
 
 /**
@@ -361,6 +403,12 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
     return m;
   }, [solveResult]);
 
+  // Compute continuous port-to-port cross-section belts/pipes with explicit corridor DIV/UNI!
+  const crossSectionRouting = useMemo(
+    () => routeCrossSectionBelts(macroLayout, manifolds, profile, GAME_DATA),
+    [macroLayout, manifolds, profile]
+  );
+
   if (!solveResult || solveResult.status !== 'optimal' || solveResult.nodes.length === 0) {
     return (
       <div className="flex-1 blueprint-grid flex items-center justify-center p-8 text-center">
@@ -628,95 +676,471 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
             id="canvas-transform-group"
             transform={`translate(${transform.x}, ${transform.y}) scale(${transform.scale})`}
           >
-            {/* 1. Macro Orthogonal Edges */}
-            {macroLayout.edges.map(({ edge, points }) => {
-              if (points.length < 2) return null;
-              const visible = isVisibleByLayer(edge.form);
-              const item = GAME_DATA.items[edge.itemId];
-              const isFluid = edge.form !== 'solid';
-              const isHighlighted = highlightedItemId === edge.itemId;
-              const isDimmed =
-                !visible || (highlightedItemId !== null && highlightedItemId !== edge.itemId);
+            {/* LAYER 1 (BACK): Dashed Section Organizer Frames for Expanded Sections */}
+            {macroLayout.nodes.map((n) => {
+              if (n.kind !== 'machine' || !n.expanded) return null;
+              const solvedNode = nodeMap.get(n.id);
+              const mf = solvedNode ? manifolds[solvedNode.recipeId] : undefined;
+              if (!solvedNode || !mf) return null;
 
-              const pathD = points
-                .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`)
-                .join(' ');
-
-              const midIdx = Math.floor((points.length - 1) / 2);
-              const midX = (points[midIdx].x + points[midIdx + 1].x) / 2;
-              const midY = (points[midIdx].y + points[midIdx + 1].y) / 2;
-
-              const strokeColor = isHighlighted
-                ? '#f59e0b'
-                : getLaneStrokeColor(isFluid, undefined, item?.color || '#34d399', edge.itemId, edge.utilization);
-
-              const badgeText = `${formatRate(edge.ratePerMin)}${isFluid ? ' m³/m' : '/m'} · ${
-                edge.parallelLines > 1 ? `${edge.parallelLines}× ` : ''
-              }${isFluid ? `P${edge.requiredLogisticsMk}` : `Mk.${edge.requiredLogisticsMk}`}`;
+              const recipe = GAME_DATA.recipes[solvedNode.recipeId];
+              const machine = GAME_DATA.machines[solvedNode.machineId];
+              const extItem = solvedNode.extractedItemId
+                ? GAME_DATA.items[solvedNode.extractedItemId]
+                : undefined;
+              const blockFp = footprint?.blocks[solvedNode.recipeId];
+              const powerLabel = solvedNode.isPowerNode
+                ? `+${Math.round(solvedNode.powerProductionMW)} MW`
+                : `-${solvedNode.powerConsumptionMW.toFixed(1)} MW`;
+              const displayTitle = solvedNode.isExtractorNode
+                ? `${t(machine?.name, locale)} — ${t(extItem?.name, locale)}`
+                : solvedNode.isPowerNode
+                ? t(recipe?.name, locale)
+                : `${t(machine?.name, locale)} — ${t(recipe?.name, locale)}`;
+              const frameStrokeColor = solvedNode.isPowerNode
+                ? 'rgba(16, 185, 129, 0.55)'
+                : solvedNode.isExtractorNode
+                ? 'rgba(56, 189, 248, 0.55)'
+                : 'rgba(100, 116, 139, 0.45)';
 
               return (
-                <g
-                  key={edge.id}
-                  opacity={isDimmed ? 0.14 : 1}
-                  onMouseEnter={() => setHighlightedItemId(edge.itemId)}
-                  onMouseLeave={() => setHighlightedItemId(null)}
-                  className="transition-opacity duration-150 cursor-pointer"
-                >
-                  <path d={pathD} fill="none" stroke="transparent" strokeWidth={16} />
-                  {isFluid && (
-                    <path
-                      d={pathD}
-                      fill="none"
-                      stroke="#0c4a6e"
-                      strokeWidth={isHighlighted ? 9 : 7}
-                      strokeLinejoin="round"
-                      strokeLinecap="round"
-                    />
-                  )}
-                  <path
-                    d={pathD}
-                    fill="none"
-                    stroke={strokeColor}
-                    strokeWidth={isHighlighted ? 4 : isFluid ? 3 : 2.8}
-                    strokeDasharray={isFluid ? '8 5' : undefined}
-                    strokeLinejoin="round"
-                    strokeLinecap="round"
-                    className={isFluid ? 'animate-flow' : ''}
-                    markerEnd={
-                      isHighlighted
-                        ? 'url(#arrow-highlight)'
-                        : isFluid
-                        ? 'url(#arrow-fluid)'
-                        : 'url(#arrow-solid)'
-                    }
+                <g key={`frame-${n.id}`} transform={`translate(${n.x}, ${n.y})`}>
+                  {/* Lightweight translucent dashed organizer frame (belts pass cleanly across it!) */}
+                  <rect
+                    width={mf.totalWidth}
+                    height={mf.totalHeight}
+                    rx={14}
+                    fill="rgba(14, 21, 32, 0.48)"
+                    stroke={frameStrokeColor}
+                    strokeWidth={1.35}
+                    strokeDasharray="7 5"
                   />
-                  <g transform={`translate(${midX}, ${midY})`}>
-                    <rect
-                      x={-Math.max(46, badgeText.length * 3.4 + 10)}
-                      y={-11}
-                      width={Math.max(92, badgeText.length * 6.8 + 20)}
-                      height={22}
-                      rx={6}
-                      fill="#0b1118"
-                      stroke={isHighlighted ? '#f59e0b' : strokeColor}
-                      strokeWidth={1.2}
-                    />
-                    <text
-                      textAnchor="middle"
-                      dominantBaseline="central"
-                      fill="#e2e8f0"
-                      fontSize={10}
-                      fontFamily="JetBrains Mono, monospace"
-                      fontWeight={600}
-                    >
-                      {badgeText}
-                    </text>
-                  </g>
+                  {/* Crisp section title header bar */}
+                  <path
+                    d={`M 14 0 H ${mf.totalWidth - 14} A 14 14 0 0 1 ${mf.totalWidth} 14 V ${mf.headerHeight} H 0 V 14 A 14 14 0 0 1 14 0 Z`}
+                    fill="rgba(21, 31, 45, 0.9)"
+                  />
+                  <line
+                    x1={0}
+                    y1={mf.headerHeight}
+                    x2={mf.totalWidth}
+                    y2={mf.headerHeight}
+                    stroke="rgba(51, 65, 85, 0.55)"
+                    strokeWidth={1}
+                  />
+
+                  <foreignObject x={0} y={0} width={mf.totalWidth} height={mf.headerHeight}>
+                    <div className="w-full h-full px-3 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 font-mono text-[11px] font-bold text-amber-300 shrink-0">
+                          {solvedNode.machineCount}×
+                        </span>
+                        <span
+                          className="font-semibold text-[11.5px] text-slate-100 truncate"
+                          title={displayTitle}
+                        >
+                          {displayTitle}
+                        </span>
+                        <span
+                          className={`font-mono text-[10.5px] font-semibold shrink-0 ${
+                            solvedNode.isPowerNode ? 'text-emerald-400' : 'text-amber-300/90'
+                          }`}
+                        >
+                          · {powerLabel}
+                        </span>
+                        {blockFp && mf.totalWidth >= 500 && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800/90 border border-slate-700 font-mono text-[9.5px] text-slate-300 shrink-0">
+                            <Box className="w-2.5 h-2.5 text-sky-400" />
+                            {blockFp.widthFoundations}×{blockFp.lengthFoundations}F
+                          </span>
+                        )}
+                        {mf.totalWidth >= 560 && (
+                          <span className="font-mono text-[9.5px] text-slate-400 shrink-0">
+                            {mf.style === 'balancer' ? '⚖ 0s' : `⏱ ${formatWarmUp(mf.warmUpSeconds)}`}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {profile.allowOverclock && (
+                          <select
+                            value={activeFactory.clockOverrides[solvedNode.recipeId] ?? 100}
+                            onChange={(e) =>
+                              setNodeClockOverride(solvedNode.recipeId, Number(e.target.value))
+                            }
+                            className="bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-[10px] font-mono text-sky-300 cursor-pointer focus:outline-none"
+                          >
+                            {[100, 150, 200, 250]
+                              .filter((c) => c <= profile.maxClockPercent)
+                              .map((c) => (
+                                <option key={c} value={c}>
+                                  {c}%
+                                </option>
+                              ))}
+                          </select>
+                        )}
+
+                        {profile.allowSomersloops &&
+                          !solvedNode.isPowerNode &&
+                          (machine?.somersloopSlots ?? 0) > 0 && (
+                            <select
+                              value={activeFactory.somersloopOverrides[solvedNode.recipeId] ?? 0}
+                              onChange={(e) =>
+                                setNodeSomersloopOverride(
+                                  solvedNode.recipeId,
+                                  Number(e.target.value)
+                                )
+                              }
+                              className="bg-purple-950/60 border border-purple-500/40 rounded px-1 py-0.5 text-[10px] font-mono text-purple-200 cursor-pointer focus:outline-none"
+                            >
+                              {Array.from(
+                                { length: (machine?.somersloopSlots ?? 0) + 1 },
+                                (_, idx) => (
+                                  <option key={idx} value={idx}>
+                                    {idx} Loop{idx === 1 ? '' : 's'}
+                                  </option>
+                                )
+                              )}
+                            </select>
+                          )}
+
+                        <button
+                          onClick={() => setPreviewBpNode(solvedNode)}
+                          title={
+                            isPt
+                              ? 'Visualizar planta no Blueprint Designer e baixar .sbp'
+                              : 'Preview in Blueprint Designer and export .sbp'
+                          }
+                          className="px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/30 border border-sky-500/40 text-[10px] font-mono text-sky-200 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Download className="w-2.5 h-2.5" />
+                          .sbp
+                        </button>
+
+                        <button
+                          onClick={() => toggleNodeExpanded(solvedNode.recipeId)}
+                          className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                        >
+                          <Minimize2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  </foreignObject>
+
+                  {/* Subtle Row labels inside organizer frame */}
+                  {mf.rowSummaries.length > 1 &&
+                    mf.rowSummaries.map((rs) => {
+                      const firstM = mf.machines.find((m) => m.rowIndex === rs.rowIndex);
+                      if (!firstM) return null;
+                      return (
+                        <text
+                          key={`row-lbl-${rs.rowIndex}`}
+                          x={mf.totalWidth - 12}
+                          y={firstM.y - 6}
+                          textAnchor="end"
+                          fill="#475569"
+                          fontSize={9}
+                          fontFamily="JetBrains Mono, monospace"
+                        >
+                          {isPt ? `Fileira ${rs.rowIndex + 1}` : `Row ${rs.rowIndex + 1}`} (
+                          {rs.machineCount}×)
+                        </text>
+                      );
+                    })}
                 </g>
               );
             })}
 
-            {/* 2. Nodes */}
+            {/* LAYER 2 (MIDDLE): Continuous Cross-Section Conveyor Belts & Pipes (Port-to-Port!) */}
+            {(() => {
+              const verticalCrossSegs = crossSectionRouting.segments.filter(
+                (s) => Math.abs(s.x1 - s.x2) < 1
+              );
+              const orderedCrossSegs = [...crossSectionRouting.segments].sort((a, b) => {
+                const aH = Math.abs(a.y1 - a.y2) < 1 ? 1 : 0;
+                const bH = Math.abs(b.y1 - b.y2) < 1 ? 1 : 0;
+                return aH - bH;
+              });
+
+              return orderedCrossSegs.map((seg) => {
+                const visible = isVisibleByLayer(seg.form);
+                const it = GAME_DATA.items[seg.itemId];
+                const isFluid = seg.form !== 'solid';
+                const segLanes =
+                  seg.sourceLanes && seg.sourceLanes.length > 0
+                    ? seg.sourceLanes
+                    : [seg.laneNumber];
+                const matchesLane =
+                  hoveredLaneKey !== null &&
+                  segLanes.some((ln) => `${seg.itemId}:${ln}` === hoveredLaneKey);
+                const isHi =
+                  matchesLane || (hoveredLaneKey === null && highlightedItemId === seg.itemId);
+                const isDimmed =
+                  !visible ||
+                  (hoveredLaneKey !== null && !matchesLane) ||
+                  (hoveredLaneKey === null &&
+                    highlightedItemId !== null &&
+                    highlightedItemId !== seg.itemId);
+
+                const strokeCol = isHi
+                  ? '#fef08a'
+                  : getLaneStrokeColor(
+                      isFluid,
+                      seg.laneNumber,
+                      it?.color || '#34d399',
+                      seg.itemId,
+                      seg.utilization
+                    );
+
+                const isHorizontal = Math.abs(seg.y1 - seg.y2) < 1;
+                const crossingXs: number[] = [];
+                if (isHorizontal) {
+                  for (const vs of verticalCrossSegs) {
+                    const vMinY = Math.min(vs.y1, vs.y2);
+                    const vMaxY = Math.max(vs.y1, vs.y2);
+                    const sameLine =
+                      vs.itemId === seg.itemId && vs.laneNumber === seg.laneNumber;
+                    if (!sameLine && seg.y1 > vMinY + 4 && seg.y1 < vMaxY - 4) {
+                      crossingXs.push(vs.x1);
+                    }
+                  }
+                }
+
+                const pathD = buildSegmentPathWithJumps(
+                  seg.x1,
+                  seg.y1,
+                  seg.x2,
+                  seg.y2,
+                  crossingXs
+                );
+
+                const dx = seg.x2 - seg.x1;
+                const dy = seg.y2 - seg.y1;
+                const segLen = Math.hypot(dx, dy);
+                const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+                const midX = (seg.x1 + seg.x2) / 2;
+                const midY = (seg.y1 + seg.y2) / 2;
+                const laneKey = `${seg.itemId}:${seg.laneNumber}`;
+                const badgeText = `${isFluid ? `P${seg.mk}` : `M${seg.mk}`}·${formatRate(
+                  seg.ratePerMin
+                )}▶`;
+                const pillW = Math.max(58, badgeText.length * 6 + 12);
+
+                return (
+                  <g
+                    key={seg.id}
+                    opacity={isDimmed ? 0.12 : 1}
+                    onMouseEnter={() => {
+                      setHoveredLaneKey(laneKey);
+                      setHighlightedItemId(seg.itemId);
+                    }}
+                    onMouseLeave={() => {
+                      setHoveredLaneKey(null);
+                      setHighlightedItemId(null);
+                    }}
+                    className="cursor-pointer transition-opacity duration-100"
+                  >
+                    <title>
+                      {`${t(it?.name, locale)} — ${formatRate(seg.ratePerMin)}${
+                        isFluid ? ' m³/min' : '/min'
+                      } (${isFluid ? `Cano Mk.${seg.mk}` : `Esteira Mk.${seg.mk}`})`}
+                    </title>
+                    <path d={pathD} fill="none" stroke="transparent" strokeWidth={14} />
+                    {/* Dark halo casing so arc-jumps & crossings stay razor-sharp */}
+                    <path
+                      d={pathD}
+                      fill="none"
+                      stroke="#090d12"
+                      strokeWidth={isFluid ? 9 : 7.5}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    {isFluid && (
+                      <path
+                        d={pathD}
+                        fill="none"
+                        stroke="#082032"
+                        strokeWidth={5.5}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    )}
+                    <path
+                      d={pathD}
+                      fill="none"
+                      stroke={strokeCol}
+                      strokeWidth={isHi ? 4 : isFluid ? 2.7 : 2.9}
+                      strokeDasharray={isFluid ? '7 4' : undefined}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+
+                    {/* Flow direction chevron on long segments without a badge */}
+                    {!seg.showBadge && segLen >= 48 && (
+                      <polygon
+                        points="-4,-3.2 4.5,0 -4,3.2"
+                        fill={strokeCol}
+                        stroke="#0b1118"
+                        strokeWidth={0.7}
+                        transform={`translate(${midX}, ${midY}) rotate(${angleDeg})`}
+                      />
+                    )}
+
+                    {/* Clean Mk & Rate flow badge right on the continuous belt */}
+                    {seg.showBadge && (
+                      <g transform={`translate(${midX}, ${midY})`}>
+                        <rect
+                          x={-pillW / 2}
+                          y={-9}
+                          width={pillW}
+                          height={18}
+                          rx={isFluid ? 9 : 4}
+                          fill="#0b1118"
+                          stroke={isHi ? '#fef08a' : strokeCol}
+                          strokeWidth={1}
+                        />
+                        <text
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fill="#f1f5f9"
+                          fontSize={8.5}
+                          fontFamily="JetBrains Mono, monospace"
+                          fontWeight={700}
+                        >
+                          {badgeText}
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                );
+              });
+            })()}
+
+            {/* Corridor DIV / UNI Junction Badges (Splitters & Mergers between sections!) */}
+            {crossSectionRouting.junctions.map((j) => {
+              const visible = isVisibleByLayer(j.form);
+              const it = GAME_DATA.items[j.itemId];
+              const isFluid = j.form !== 'solid';
+              const isMerger = j.kind === 'merger' || j.kind === 'pipe-merger';
+              const isPipe = j.kind === 'pipe-splitter' || j.kind === 'pipe-merger';
+              const matchesLane =
+                hoveredLaneKey !== null &&
+                j.laneNumbers.some((ln) => `${j.itemId}:${ln}` === hoveredLaneKey);
+              const isHi =
+                matchesLane || (hoveredLaneKey === null && highlightedItemId === j.itemId);
+              const dimmed =
+                !visible ||
+                (hoveredLaneKey !== null && !matchesLane) ||
+                (hoveredLaneKey === null &&
+                  highlightedItemId !== null &&
+                  highlightedItemId !== j.itemId);
+
+              const jColors = j.laneNumbers.map((ln) =>
+                getLaneStrokeColor(isFluid, ln, it?.color || '#38bdf8', j.itemId)
+              );
+              const primaryCol = jColors[0] ?? (isFluid ? '#38bdf8' : '#f59e0b');
+              const secondaryCol = jColors.length > 1 ? jColors[1] : null;
+              const isDual = Boolean(primaryCol && secondaryCol);
+              const shortCode = isMerger ? (isPt ? 'UNI' : 'MRG') : isPt ? 'DIV' : 'SPL';
+              const badgeW = isDual ? 38 : 32;
+              const badgeH = isDual ? 20 : 18;
+              const rx = isPipe ? badgeH / 2 : 4;
+              const clipId = `clip-x-${j.id}`;
+
+              return (
+                <g
+                  key={j.id}
+                  transform={`translate(${j.x}, ${j.y})`}
+                  opacity={dimmed ? 0.14 : 1}
+                  onMouseEnter={() => setHighlightedItemId(j.itemId)}
+                  onMouseLeave={() => setHighlightedItemId(null)}
+                  className="cursor-pointer"
+                >
+                  <title>
+                    {isMerger
+                      ? `${isPt ? 'UNIFICADOR' : 'MERGER'} — ${t(it?.name, locale)}: ${j.inRate} + ${j.branchRate} → ${j.outRate}${isFluid ? ' m³/min' : '/min'}`
+                      : `${isPt ? 'DIVISOR' : 'SPLITTER'} — ${t(it?.name, locale)}: ${j.inRate} → ${j.branchRate} + ${j.outRate}${isFluid ? ' m³/min' : '/min'}`}
+                  </title>
+                  {isDual && (
+                    <defs>
+                      <clipPath id={clipId}>
+                        <rect
+                          x={-badgeW / 2}
+                          y={-badgeH / 2}
+                          width={badgeW}
+                          height={badgeH}
+                          rx={rx}
+                        />
+                      </clipPath>
+                    </defs>
+                  )}
+                  <rect
+                    x={-badgeW / 2}
+                    y={-badgeH / 2}
+                    width={badgeW}
+                    height={badgeH}
+                    rx={rx}
+                    fill={isPipe ? '#0a1f30' : '#141a24'}
+                    stroke={isHi ? '#fef08a' : isDual ? '#ffffff' : primaryCol}
+                    strokeWidth={1.8}
+                  />
+                  {isDual && secondaryCol && (
+                    <g clipPath={`url(#${clipId})`}>
+                      <rect
+                        x={-badgeW / 2}
+                        y={-badgeH / 2}
+                        width={6}
+                        height={badgeH}
+                        fill={primaryCol}
+                      />
+                      <rect
+                        x={badgeW / 2 - 6}
+                        y={-badgeH / 2}
+                        width={6}
+                        height={badgeH}
+                        fill={secondaryCol}
+                      />
+                      <rect
+                        x={-badgeW / 2}
+                        y={-badgeH / 2}
+                        width={badgeW}
+                        height={3}
+                        fill={primaryCol}
+                      />
+                      <rect
+                        x={-badgeW / 2}
+                        y={badgeH / 2 - 3}
+                        width={badgeW}
+                        height={3}
+                        fill={secondaryCol}
+                      />
+                    </g>
+                  )}
+                  {!isDual && (
+                    <rect
+                      x={-badgeW / 2 + 1}
+                      y={-badgeH / 2 + 2}
+                      width={3}
+                      height={badgeH - 4}
+                      rx={1.5}
+                      fill={primaryCol}
+                    />
+                  )}
+                  <text
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fill="#ffffff"
+                    fontSize={7.8}
+                    fontFamily="JetBrains Mono, monospace"
+                    fontWeight={800}
+                  >
+                    {shortCode}
+                  </text>
+                </g>
+              );
+            })}
+
+            {/* LAYER 3 (FRONT): Internal Section Belts/Junctions/Machines + Collapsed & Terminal Cards */}
             {macroLayout.nodes.map((n) => {
               if (n.kind !== 'machine') {
                 const item = n.itemId ? GAME_DATA.items[n.itemId] : undefined;
@@ -896,208 +1320,14 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                 );
               }
 
-              // EXPANDED SMART MANIFOLD / BALANCER BLOCK
+              // EXPANDED SMART MANIFOLD / BALANCER INTERNALS (organizer frame is already rendered in Layer 1 behind all belts!)
+              const laneCountByItem = new Map<string, number>();
+              for (const p of mf.inputPorts) {
+                laneCountByItem.set(p.itemId, (laneCountByItem.get(p.itemId) ?? 0) + 1);
+              }
+
               return (
                 <g key={n.id} transform={`translate(${n.x}, ${n.y})`}>
-                  <rect
-                    width={mf.totalWidth}
-                    height={mf.totalHeight}
-                    rx={14}
-                    fill="#0e141d"
-                    stroke={blockBorderColor}
-                    strokeWidth={1.6}
-                  />
-                  <path
-                    d={`M 14 0 H ${mf.totalWidth - 14} A 14 14 0 0 1 ${mf.totalWidth} 14 V ${mf.headerHeight} H 0 V 14 A 14 14 0 0 1 14 0 Z`}
-                    fill="#151f2d"
-                  />
-                  <line
-                    x1={0}
-                    y1={mf.headerHeight}
-                    x2={mf.totalWidth}
-                    y2={mf.headerHeight}
-                    stroke="#1e293b"
-                    strokeWidth={1}
-                  />
-
-                  <foreignObject x={0} y={0} width={mf.totalWidth} height={mf.headerHeight}>
-                    <div className="w-full h-full px-3.5 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 font-mono text-xs font-bold text-amber-300 shrink-0">
-                          {solvedNode.machineCount}×
-                        </span>
-                        <span className="font-semibold text-xs text-slate-100 truncate">
-                          {displayTitle}
-                        </span>
-                        <span
-                          className={`font-mono text-[11px] font-semibold shrink-0 ${
-                            solvedNode.isPowerNode ? 'text-emerald-400' : 'text-amber-300/90'
-                          }`}
-                        >
-                          · {powerLabel}
-                        </span>
-                        {blockFp && (
-                          <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800/90 border border-slate-700 font-mono text-[10px] text-slate-300 shrink-0">
-                            <Box className="w-2.5 h-2.5 text-sky-400" />
-                            {blockFp.widthFoundations}×{blockFp.lengthFoundations}F
-                          </span>
-                        )}
-                        <span className="hidden md:inline font-mono text-[10px] text-slate-400 shrink-0">
-                          {mf.style === 'balancer' ? '⚖ 0s' : `⏱ ${formatWarmUp(mf.warmUpSeconds)}`}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {profile.allowOverclock && (
-                          <select
-                            value={activeFactory.clockOverrides[solvedNode.recipeId] ?? 100}
-                            onChange={(e) =>
-                              setNodeClockOverride(solvedNode.recipeId, Number(e.target.value))
-                            }
-                            className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] font-mono text-sky-300 cursor-pointer focus:outline-none"
-                          >
-                            {[100, 150, 200, 250]
-                              .filter((c) => c <= profile.maxClockPercent)
-                              .map((c) => (
-                                <option key={c} value={c}>
-                                  {c}%
-                                </option>
-                              ))}
-                          </select>
-                        )}
-
-                        {profile.allowSomersloops &&
-                          !solvedNode.isPowerNode &&
-                          (machine?.somersloopSlots ?? 0) > 0 && (
-                            <select
-                              value={activeFactory.somersloopOverrides[solvedNode.recipeId] ?? 0}
-                              onChange={(e) =>
-                                setNodeSomersloopOverride(
-                                  solvedNode.recipeId,
-                                  Number(e.target.value)
-                                )
-                              }
-                              className="bg-purple-950/60 border border-purple-500/40 rounded px-1.5 py-0.5 text-[10px] font-mono text-purple-200 cursor-pointer focus:outline-none"
-                            >
-                              {Array.from(
-                                { length: (machine?.somersloopSlots ?? 0) + 1 },
-                                (_, idx) => (
-                                  <option key={idx} value={idx}>
-                                    {idx} Loop{idx === 1 ? '' : 's'}
-                                  </option>
-                                )
-                              )}
-                            </select>
-                          )}
-
-                        {/* Open Top-Down Blueprint Preview & .sbp Export Modal */}
-                        <button
-                          onClick={() => setPreviewBpNode(solvedNode)}
-                          title={
-                            isPt
-                              ? 'Visualizar planta no Blueprint Designer e baixar .sbp'
-                              : 'Preview in Blueprint Designer and export .sbp'
-                          }
-                          className="px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/30 border border-sky-500/40 text-[10px] font-mono text-sky-200 flex items-center gap-1 cursor-pointer"
-                        >
-                          <Download className="w-2.5 h-2.5" />
-                          .sbp
-                        </button>
-
-                        <button
-                          onClick={() => toggleNodeExpanded(solvedNode.recipeId)}
-                          className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                        >
-                          <Minimize2 className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </div>
-                  </foreignObject>
-
-                  {/* Row labels */}
-                  {mf.rowSummaries.map((rs) => {
-                    const firstM = mf.machines.find((m) => m.rowIndex === rs.rowIndex);
-                    if (!firstM) return null;
-                    return (
-                      <text
-                        key={`row-lbl-${rs.rowIndex}`}
-                        x={mf.totalWidth - 14}
-                        y={firstM.y - 6}
-                        textAnchor="end"
-                        fill="#475569"
-                        fontSize={9}
-                        fontFamily="JetBrains Mono, monospace"
-                      >
-                        {isPt ? `Fileira ${rs.rowIndex + 1}` : `Row ${rs.rowIndex + 1}`} (
-                        {rs.machineCount}×)
-                      </text>
-                    );
-                  })}
-
-                  {/* Spine Lane Header Pills (Distinct color + #1/#2/#3 lane ID + Mk & exact rate!) */}
-                  {mf.inputSpineLanes.map((lane, idx) => {
-                    const visible = isVisibleByLayer(lane.form);
-                    const it = GAME_DATA.items[lane.itemId];
-                    const isFluid = lane.form !== 'solid';
-                    const laneKey = `${lane.itemId}:${lane.laneNumber}`;
-                    const isHi =
-                      hoveredLaneKey === laneKey ||
-                      (hoveredLaneKey === null && highlightedItemId === lane.itemId);
-                    const dimmed =
-                      !visible ||
-                      (hoveredLaneKey !== null && hoveredLaneKey !== laneKey) ||
-                      (hoveredLaneKey === null &&
-                        highlightedItemId !== null &&
-                        highlightedItemId !== lane.itemId);
-                    const strokeC = getLaneStrokeColor(
-                      isFluid,
-                      lane.laneNumber,
-                      it?.color || '#38bdf8',
-                      lane.itemId
-                    );
-                    return (
-                      <g
-                        key={`in-lane-hdr-${idx}`}
-                        transform={`translate(${lane.x}, ${mf.headerHeight + 4})`}
-                        opacity={dimmed ? 0.14 : 1}
-                        onMouseEnter={() => {
-                          setHoveredLaneKey(laneKey);
-                          setHighlightedItemId(lane.itemId);
-                        }}
-                        onMouseLeave={() => {
-                          setHoveredLaneKey(null);
-                          setHighlightedItemId(null);
-                        }}
-                        className="cursor-pointer"
-                      >
-                        <title>
-                          {`${t(it?.name, locale)} — ${isFluid ? `Cano #${lane.laneNumber} (Mk.${lane.mk})` : `Esteira #${lane.laneNumber} (Mk.${lane.mk})`}: ${lane.ratePerMin}${isFluid ? ' m³/min' : '/min'}`}
-                        </title>
-                        <rect
-                          x={-25}
-                          y={0}
-                          width={50}
-                          height={17}
-                          rx={isFluid ? 8.5 : 4}
-                          fill="#0b1118"
-                          stroke={isHi ? '#ffffff' : strokeC}
-                          strokeWidth={isHi ? 2 : 1.5}
-                        />
-                        <text
-                          y={8.5}
-                          textAnchor="middle"
-                          dominantBaseline="central"
-                          fill={strokeC}
-                          fontSize={7.8}
-                          fontFamily="JetBrains Mono, monospace"
-                          fontWeight={800}
-                        >
-                          #{lane.laneNumber} {formatRate(lane.ratePerMin)}
-                        </text>
-                      </g>
-                    );
-                  })}
-
                   {/* Manifold / Balancer Segments with Per-Line Colors, Arc-Jump Bridges & Flow Chevrons */}
                   {(() => {
                     // Collect all vertical spine segments so horizontal lines draw clean arc-jump bridges over them!
@@ -1183,21 +1413,40 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                         crossingXs
                       );
 
+                      const hasMultiInputSpine = mf.inputSpineLanes.some(
+                        (l) => l.rowAllocations.length > 1
+                      );
                       const maxSpineX =
-                        mf.inputSpineLanes.length > 0
+                        hasMultiInputSpine && mf.inputSpineLanes.length > 0
                           ? mf.inputSpineLanes[mf.inputSpineLanes.length - 1].x
                           : 0;
                       const effectiveX1 =
-                        seg.channelType === 'input-bus' && seg.x1 <= maxSpineX + 46
+                        seg.channelType === 'input-bus' &&
+                        maxSpineX > 0 &&
+                        seg.x1 <= maxSpineX + 46
                           ? maxSpineX + 58
                           : seg.x1;
                       const midX = (effectiveX1 + seg.x2) / 2;
                       const midY = (seg.y1 + seg.y2) / 2;
                       const segLen = Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1);
                       const busLen = Math.hypot(seg.x2 - effectiveX1, seg.y2 - seg.y1);
+                      const rowCount = mf.rowSummaries[seg.rowIndex]?.machineCount ?? 1;
+                      // Avoid redundant pill on 1-machine direct border entry/exit (corridor already shows it!)
+                      const isRedundantSingleExit =
+                        seg.channelType === 'output-bus' &&
+                        rowCount === 1 &&
+                        Math.abs(seg.x2 - mf.totalWidth) < 1;
+                      const isRedundantSingleEntry =
+                        seg.channelType === 'input-bus' &&
+                        rowCount === 1 &&
+                        Math.abs(seg.x1) < 1;
                       const isHorizontalBus =
-                        (seg.channelType === 'input-bus' || seg.channelType === 'output-bus') &&
-                        busLen >= 40;
+                        (seg.channelType === 'input-bus' ||
+                          seg.channelType === 'output-bus' ||
+                          seg.channelType === 'output-exit') &&
+                        busLen >= 46 &&
+                        !isRedundantSingleExit &&
+                        !isRedundantSingleEntry;
                       const isVerticalSpineOverflow =
                         seg.channelType === 'input-spine' &&
                         Math.abs(seg.x2 - seg.x1) < 1 &&
@@ -1208,11 +1457,12 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                       const dy = seg.y2 - seg.y1;
                       const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
                       const showArrow =
-                        (seg.channelType === 'input-drop' && segLen >= 20) ||
-                        (seg.channelType === 'output-drop' && segLen >= 20) ||
-                        (seg.channelType === 'input-spine' && segLen >= 42 && !isHorizontal);
-                      const arrowX = seg.x1 + dx * 0.62;
-                      const arrowY = seg.y1 + dy * 0.62;
+                        (seg.channelType === 'input-drop' && segLen >= 18) ||
+                        (seg.channelType === 'output-drop' && segLen >= 18) ||
+                        (seg.channelType === 'input-spine' && segLen >= 42 && !isHorizontal) ||
+                        ((isRedundantSingleExit || isRedundantSingleEntry) && segLen >= 44);
+                      const arrowX = seg.x1 + dx * 0.58;
+                      const arrowY = seg.y1 + dy * 0.58;
 
                       const laneKey =
                         seg.laneNumber !== undefined ? `${seg.itemId}:${seg.laneNumber}` : null;
@@ -1236,7 +1486,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                           <path
                             d={pathD}
                             fill="none"
-                            stroke="#0e141d"
+                            stroke="#0b1119"
                             strokeWidth={isFluid ? 9 : 7.5}
                             strokeLinecap="round"
                             strokeLinejoin="round"
@@ -1362,6 +1612,71 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                       );
                     });
                   })()}
+
+                  {/* Inline #1/#2/#3 Lane Tag right on multi-lane entry belts as they enter the section border */}
+                  {mf.inputPorts
+                    .filter((p) => (laneCountByItem.get(p.itemId) ?? 1) > 1)
+                    .map((port) => {
+                      const visible = isVisibleByLayer(port.form);
+                      const it = GAME_DATA.items[port.itemId];
+                      const isFluid = port.form !== 'solid';
+                      const laneKey = `${port.itemId}:${port.laneNumber}`;
+                      const isHi =
+                        hoveredLaneKey === laneKey ||
+                        (hoveredLaneKey === null && highlightedItemId === port.itemId);
+                      const dimmed =
+                        !visible ||
+                        (hoveredLaneKey !== null && hoveredLaneKey !== laneKey) ||
+                        (hoveredLaneKey === null &&
+                          highlightedItemId !== null &&
+                          highlightedItemId !== port.itemId);
+                      const strokeC = getLaneStrokeColor(
+                        isFluid,
+                        port.laneNumber,
+                        it?.color || '#38bdf8',
+                        port.itemId
+                      );
+                      return (
+                        <g
+                          key={`in-port-tag-${port.id}`}
+                          transform={`translate(22, ${port.y})`}
+                          opacity={dimmed ? 0.14 : 1}
+                          onMouseEnter={() => {
+                            setHoveredLaneKey(laneKey);
+                            setHighlightedItemId(port.itemId);
+                          }}
+                          onMouseLeave={() => {
+                            setHoveredLaneKey(null);
+                            setHighlightedItemId(null);
+                          }}
+                          className="cursor-pointer"
+                        >
+                          <title>
+                            {`${t(it?.name, locale)} — ${isFluid ? `Cano #${port.laneNumber}` : `Esteira #${port.laneNumber}`}: ${port.ratePerMin}${isFluid ? ' m³/min' : '/min'}`}
+                          </title>
+                          <rect
+                            x={-16}
+                            y={-8}
+                            width={32}
+                            height={16}
+                            rx={isFluid ? 8 : 4}
+                            fill="#0b1118"
+                            stroke={isHi ? '#ffffff' : strokeC}
+                            strokeWidth={isHi ? 1.8 : 1.3}
+                          />
+                          <text
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            fill={strokeC}
+                            fontSize={8}
+                            fontFamily="JetBrains Mono, monospace"
+                            fontWeight={800}
+                          >
+                            #{port.laneNumber}
+                          </text>
+                        </g>
+                      );
+                    })}
 
                   {/* Clear High-Contrast DIV / UNI / BAL Badges with Dual-Color Stripes where 2 lines combine! */}
                   {mf.junctions.map((j) => {
