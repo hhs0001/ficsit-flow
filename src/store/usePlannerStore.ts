@@ -85,7 +85,7 @@ const DEFAULT_FACTORIES: FactoryConfig[] = [
         ratePerMin: 1200,
       },
     ],
-    resourceLimits: [],
+    resourceLimits: [{ itemId: 'Desc_Coal_C', maxPerMin: 240 }],
     externalInputs: [],
     objective: 'resources',
     autoUnderclock: true,

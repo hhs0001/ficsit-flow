@@ -108,7 +108,7 @@ export async function computeMacroLayout(
       'elk.algorithm': 'layered',
       'elk.direction': direction,
       'elk.edgeRouting': 'ORTHOGONAL',
-      'elk.layered.spacing.nodeNodeBetweenLayers': '72',
+      'elk.layered.spacing.nodeNodeBetweenLayers': '160',
       'elk.spacing.nodeNode': '40',
       'elk.spacing.edgeEdge': '18',
       'elk.spacing.edgeNode': '24',

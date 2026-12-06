@@ -123,7 +123,9 @@ export function generateBuildGuideSteps(
         kind: 'row',
         recipeId,
         machineId: node.machineId,
-        title: `${rs.machineCount}× ${t(machine?.name, locale)} — ${t(recipe?.name, locale)}`,
+        title: node.isPowerNode
+          ? `${rs.machineCount}× ${t(recipe?.name, locale)}`
+          : `${rs.machineCount}× ${t(machine?.name, locale)} — ${t(recipe?.name, locale)}`,
         subtitle: `${isPt ? 'Fileira' : 'Row'} ${rs.rowIndex + 1}/${mf.rowSummaries.length} · Clock ${clocks}${
           mf.style === 'balancer' ? ' · Load Balancer' : ''
         }`,

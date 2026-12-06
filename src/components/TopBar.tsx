@@ -77,32 +77,32 @@ export const TopBar: React.FC = () => {
   return (
     <header className="border-b border-slate-800/90 bg-[#0d131b] select-none shrink-0">
       {/* Row 1: Brand, Main Nav, Quick Search, Profile Badge, Actions */}
-      <div className="h-13 px-4 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center shadow-lg shadow-amber-500/20">
+      <div className="h-12 px-3.5 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center shadow-lg shadow-amber-500/20">
               <Factory className="w-4 h-4 text-slate-950 stroke-[2.5]" />
             </div>
-            <div className="leading-tight">
-              <span className="font-bold tracking-tight text-slate-100 text-sm">
+            <div className="leading-none">
+              <span className="font-bold tracking-tight text-slate-100 text-sm whitespace-nowrap">
                 FICSIT<span className="text-amber-400">FLOW</span>
               </span>
-              <span className="block text-[10px] font-mono text-slate-400">
+              <span className="block text-[9.5px] font-mono text-slate-400 whitespace-nowrap mt-0.5">
                 v1.1 · FOSS MIT
               </span>
             </div>
           </div>
 
-          <div className="h-5 w-px bg-slate-800 mx-1" />
+          <div className="h-5 w-px bg-slate-800 shrink-0" />
 
-          <nav className="flex items-center gap-1">
+          <nav className="flex items-center gap-1 overflow-x-auto">
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
               return (
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-all cursor-pointer ${
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-all cursor-pointer shrink-0 ${
                     active
                       ? 'bg-amber-500/15 text-amber-300 border border-amber-500/40'
                       : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/70 border border-transparent'
@@ -116,15 +116,15 @@ export const TopBar: React.FC = () => {
           </nav>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           {/* Ctrl+K Quick Add */}
           <button
             onClick={() => setQuickAddOpen(true)}
-            className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-slate-900 border border-slate-700/80 hover:border-amber-500/60 text-xs text-slate-300 transition-colors cursor-pointer"
+            className="flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700/80 hover:border-amber-500/60 text-xs text-slate-300 whitespace-nowrap transition-colors cursor-pointer"
           >
-            <Search className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden sm:inline">
-              {isPt ? 'Adicionar meta / recurso...' : 'Add target / resource...'}
+            <Search className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span className="hidden xl:inline">
+              {isPt ? 'Adicionar meta...' : 'Add target...'}
             </span>
             <kbd className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
               Ctrl+K
@@ -135,15 +135,15 @@ export const TopBar: React.FC = () => {
           <button
             onClick={() => setActiveTab('progression')}
             title={isPt ? 'Configurar progresso e limitações' : 'Configure progression & limits'}
-            className="hidden xl:flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-slate-900/90 border border-slate-800 hover:border-slate-600 text-[11px] font-mono text-slate-300 cursor-pointer"
+            className="hidden xl:flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-slate-900/90 border border-slate-800 hover:border-slate-600 text-[11px] font-mono text-slate-300 whitespace-nowrap cursor-pointer"
           >
             <span className="text-amber-400 font-semibold">
               {isPt ? `Fase ${profile.phase}` : `Ph.${profile.phase}`}
             </span>
             <span className="text-slate-600">·</span>
-            <span>Belt Mk.{profile.maxBeltMk}</span>
+            <span>Mk.{profile.maxBeltMk}</span>
             <span className="text-slate-600">·</span>
-            <span className="text-sky-400">Pipe Mk.{profile.maxPipeMk}</span>
+            <span className="text-sky-400">P{profile.maxPipeMk}</span>
           </button>
 
           {/* Global Save Power Pill */}
@@ -153,13 +153,13 @@ export const TopBar: React.FC = () => {
                 ? `Balanço global do save: +${globalProdMW.toFixed(0)} MW gerados / -${globalConsMW.toFixed(0)} MW consumidos`
                 : `Global save power: +${globalProdMW.toFixed(0)} MW prod / -${globalConsMW.toFixed(0)} MW cons`
             }
-            className={`hidden md:flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] font-mono ${
+            className={`hidden md:flex items-center gap-1 px-2 py-1.5 rounded-md border text-[11px] font-mono whitespace-nowrap ${
               globalNetMW >= 0
                 ? 'bg-emerald-950/40 border-emerald-500/30 text-emerald-300'
                 : 'bg-amber-950/40 border-amber-500/30 text-amber-300'
             }`}
           >
-            <Zap className="w-3.5 h-3.5" />
+            <Zap className="w-3.5 h-3.5 shrink-0" />
             <span>
               {globalNetMW >= 0 ? '+' : ''}
               {Math.round(globalNetMW)} MW
@@ -169,7 +169,7 @@ export const TopBar: React.FC = () => {
           {/* Language Toggle */}
           <button
             onClick={() => setLocale(locale === 'pt-BR' ? 'en' : 'pt-BR')}
-            className="px-2 py-1.5 rounded-md bg-slate-900 border border-slate-800 hover:border-slate-600 text-[11px] font-mono text-slate-300 cursor-pointer"
+            className="px-2 py-1.5 rounded-md bg-slate-900 border border-slate-800 hover:border-slate-600 text-[11px] font-mono text-slate-300 whitespace-nowrap cursor-pointer"
           >
             {locale === 'pt-BR' ? 'PT-BR' : 'EN'}
           </button>

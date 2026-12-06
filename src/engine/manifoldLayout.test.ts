@@ -50,6 +50,14 @@ describe('Smart Manifold Layout & Footprint Engine', () => {
       expect(xs[i] - xs[i - 1]).toBeGreaterThanOrEqual(24);
     }
 
+    // Coal (240/m on Belt Mk.2 = 120/m) MUST use exactly 2 incoming belts (120 + 120),
+    // with 2 Spine Splitters (90+30 each) and 1 Spine Merger (30+30 -> 60 for Row 3)!
+    const coalLanes = mf.inputSpineLanes.filter((l) => l.itemId === 'Desc_Coal_C');
+    expect(coalLanes).toHaveLength(2);
+    expect(coalLanes.map((l) => l.ratePerMin)).toEqual([120, 120]);
+    expect(mf.junctions.filter((j) => j.role === 'spine-split')).toHaveLength(2);
+    expect(mf.junctions.filter((j) => j.role === 'spine-merge')).toHaveLength(1);
+
     // Water (720 m³/m) needs 3 Pipe Mk.1 lanes (270, 270, 180)
     const waterLanes = mf.inputSpineLanes.filter((l) => l.itemId === 'Desc_Water_C');
     expect(waterLanes).toHaveLength(3);

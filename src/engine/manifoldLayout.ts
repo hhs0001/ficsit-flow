@@ -30,7 +30,9 @@ export interface ManifoldSegment {
 
 export interface ManifoldJunctionNode {
   id: string;
-  kind: 'splitter' | 'merger' | 'pipe-junction';
+  kind: 'splitter' | 'merger' | 'pipe-junction' | 'balancer';
+  role?: 'row' | 'spine-split' | 'spine-merge' | 'balancer-tree';
+  splitRatioLabel?: string; // e.g., '1:2', '1:3'
   itemId: string;
   form: ItemForm;
   x: number;
@@ -80,21 +82,30 @@ export interface ManifoldLayout {
   mergerCount: number;
   pipeJunctionCount: number;
   /** Number of dedicated parallel spine lanes on the left */
-  inputSpineLanes: { itemId: string; form: ItemForm; rowIndices: number[]; ratePerMin: number; x: number; mk: number }[];
+  inputSpineLanes: {
+    itemId: string;
+    form: ItemForm;
+    laneNumber: number;
+    rowAllocations: { rowIndex: number; ratePerMin: number }[];
+    rowIndices: number[];
+    ratePerMin: number;
+    x: number;
+    mk: number;
+  }[];
   outputSpineLanes: { itemId: string; form: ItemForm; rowIndices: number[]; ratePerMin: number; x: number; mk: number }[];
 }
 
 // Crisp, generous layout constants (in SVG logical pixels) so nothing ever overlaps!
 const HEADER_HEIGHT = 48;
-const PADDING_X = 24;
-const PADDING_BOTTOM = 24;
-const SPINE_LANE_SPACING = 34;
-const SPINE_TO_ROW_GAP = 32;
+const PADDING_X = 28;
+const PADDING_BOTTOM = 26;
+const SPINE_LANE_SPACING = 54;
+const SPINE_TO_ROW_GAP = 86;
 const MACHINE_W = 104;
 const MACHINE_H = 74;
-const MACHINE_GAP_X = 28;
-const CHANNEL_STEP_Y = 30;
-const ROW_GAP_Y = 34;
+const MACHINE_GAP_X = 32;
+const CHANNEL_STEP_Y = 34;
+const ROW_GAP_Y = 38;
 const MAX_READABLE_PER_ROW = 8;
 
 /**
@@ -216,46 +227,94 @@ export function buildManifoldLayout(
     rowSummaries.push({ rowIndex: rIdx, machineCount: count, inputs: rInputs, outputs: rOutputs });
   }
 
-  // Group rows onto dedicated input spine lanes without ever exceeding belt/pipe capacity!
+  // Real Satisfactory Input Spine Allocation:
+  // Uses the EXACT minimum number of incoming belts/pipes K = ceil(totalRate / maxCap)
+  // and explicitly models Splitter overflows (1 belt -> multiple rows) + Merger joins (multiple overflows -> 1 row)!
   const inputSpineLanes: ManifoldLayout['inputSpineLanes'] = [];
   for (const inp of orderedInputs) {
     const form = gameData.items[inp.itemId]?.form ?? 'solid';
     const maxCap = form === 'solid' ? maxBeltCap : maxPipeCap;
-    let currentRows: number[] = [];
-    let currentRate = 0;
+    const rowDemands = rowSummaries.map(
+      (rs) => rs.inputs.find((i) => i.itemId === inp.itemId)?.ratePerMin ?? 0
+    );
+    const totalRate = rowDemands.reduce((s, v) => s + v, 0);
+    if (totalRate <= 1e-4) continue;
 
-    for (const rs of rowSummaries) {
-      const rRate = rs.inputs.find((i) => i.itemId === inp.itemId)?.ratePerMin ?? 0;
-      if (currentRows.length > 0 && currentRate + rRate > maxCap + 1e-4) {
-        const mk =
-          form === 'solid'
-            ? getMinRequiredBeltMk(currentRate, profile.maxBeltMk)
-            : getMinRequiredPipeMk(currentRate, profile.maxPipeMk);
+    // For fluids, prefer 1 dedicated clean pipe per row when K === numRows (or when each row fits 1 pipe)
+    const minLines = Math.max(1, Math.ceil(totalRate / maxCap - 1e-6));
+    const useDirectPerRow =
+      form !== 'solid' && rowDemands.every((d) => d <= maxCap + 1e-4) && rowDemands.length <= minLines + 1;
+
+    if (useDirectPerRow) {
+      rowDemands.forEach((d, rIdx) => {
+        if (d <= 1e-4) return;
+        const mk = getMinRequiredPipeMk(d, profile.maxPipeMk);
         inputSpineLanes.push({
           itemId: inp.itemId,
           form,
-          rowIndices: currentRows,
-          ratePerMin: Number(currentRate.toFixed(2)),
+          laneNumber: rIdx + 1,
+          rowAllocations: [{ rowIndex: rIdx, ratePerMin: Number(d.toFixed(2)) }],
+          rowIndices: [rIdx],
+          ratePerMin: Number(d.toFixed(2)),
           x: 0,
           mk,
         });
-        currentRows = [rs.rowIndex];
-        currentRate = rRate;
-      } else {
-        currentRows.push(rs.rowIndex);
-        currentRate += rRate;
+      });
+      continue;
+    }
+
+    // Create K real incoming physical lines (e.g. 2x 120/min Belt Mk.2 for 240/min Coal!)
+    const lineSupplies: number[] = [];
+    let remTotal = totalRate;
+    for (let k = 0; k < minLines; k++) {
+      const capHere = Math.min(maxCap, remTotal);
+      lineSupplies.push(Number(capHere.toFixed(2)));
+      remTotal = Math.max(0, remTotal - capHere);
+    }
+
+    const lineRem = [...lineSupplies];
+    const rowRem = [...rowDemands];
+    const allocs: { rowIndex: number; ratePerMin: number }[][] = Array.from(
+      { length: minLines },
+      () => []
+    );
+
+    // Pass 1: Assign primary row to each incoming line (clean 1-to-1 where possible, e.g., Line 1 -> Row 1 = 90, Line 2 -> Row 2 = 90)
+    for (let k = 0; k < minLines && k < rowRem.length; k++) {
+      const flow = Math.min(lineRem[k], rowRem[k]);
+      if (flow > 1e-4) {
+        allocs[k].push({ rowIndex: k, ratePerMin: Number(flow.toFixed(2)) });
+        lineRem[k] = Number((lineRem[k] - flow).toFixed(4));
+        rowRem[k] = Number((rowRem[k] - flow).toFixed(4));
       }
     }
-    if (currentRows.length > 0) {
+
+    // Pass 2: Route remaining overflow from lines into unsatisfied rows (creating explicit Mergers where 2+ overflows join!)
+    for (let rIdx = 0; rIdx < rowRem.length; rIdx++) {
+      if (rowRem[rIdx] <= 1e-4) continue;
+      for (let k = 0; k < minLines; k++) {
+        if (lineRem[k] <= 1e-4 || rowRem[rIdx] <= 1e-4) continue;
+        const flow = Math.min(lineRem[k], rowRem[rIdx]);
+        allocs[k].push({ rowIndex: rIdx, ratePerMin: Number(flow.toFixed(2)) });
+        lineRem[k] = Number((lineRem[k] - flow).toFixed(4));
+        rowRem[rIdx] = Number((rowRem[rIdx] - flow).toFixed(4));
+      }
+    }
+
+    for (let k = 0; k < minLines; k++) {
+      const rate = lineSupplies[k];
       const mk =
         form === 'solid'
-          ? getMinRequiredBeltMk(currentRate, profile.maxBeltMk)
-          : getMinRequiredPipeMk(currentRate, profile.maxPipeMk);
+          ? getMinRequiredBeltMk(rate, profile.maxBeltMk)
+          : getMinRequiredPipeMk(rate, profile.maxPipeMk);
+      const rowAllocs = allocs[k].sort((a, b) => a.rowIndex - b.rowIndex);
       inputSpineLanes.push({
         itemId: inp.itemId,
         form,
-        rowIndices: currentRows,
-        ratePerMin: Number(currentRate.toFixed(2)),
+        laneNumber: k + 1,
+        rowAllocations: rowAllocs,
+        rowIndices: rowAllocs.map((a) => a.rowIndex),
+        ratePerMin: rate,
         x: 0,
         mk,
       });
@@ -421,23 +480,111 @@ export function buildManifoldLayout(
     }
 
     // 2. Build dedicated horizontal Input Manifold Channels above the row
+    const maxSpineX =
+      inputSpineLanes.length > 0 ? inputSpineLanes[inputSpineLanes.length - 1].x : PADDING_X;
+
     orderedInputs.forEach((inp, iIdx) => {
       const form = gameData.items[inp.itemId]?.form ?? 'solid';
       const channelY = rowTopY + iIdx * CHANNEL_STEP_Y + 14;
-      const laneIdx = inputSpineLanes.findIndex(
-        (l) => l.itemId === inp.itemId && l.rowIndices.includes(rIdx)
-      );
-      const spineX = laneIdx >= 0 ? inputSpineLanes[laneIdx].x : PADDING_X;
+
+      // Find ALL spine lanes feeding this (item, row) — if >1, place an explicit Spine MERGER!
+      const feedingLanes = inputSpineLanes
+        .map((l, idx) => ({
+          laneIdx: idx,
+          lane: l,
+          alloc: l.itemId === inp.itemId ? l.rowAllocations.find((a) => a.rowIndex === rIdx) : undefined,
+        }))
+        .filter((x) => x.alloc && x.alloc.ratePerMin > 1e-4);
 
       let remainingRate = rowMachineSlots.reduce(
         (sum, m) => sum + (m.inputPorts[iIdx]?.ratePerMin ?? 0),
         0
       );
 
-      if (laneIdx >= 0) {
-        const list = inputLaneRowTapY.get(laneIdx) ?? [];
-        list.push({ rowIdx: rIdx, y: channelY, rate: remainingRate });
-        inputLaneRowTapY.set(laneIdx, list);
+      let rowEntryX = PADDING_X;
+
+      if (feedingLanes.length === 1) {
+        const fl = feedingLanes[0];
+        rowEntryX = fl.lane.x;
+        const list = inputLaneRowTapY.get(fl.laneIdx) ?? [];
+        list.push({ rowIdx: rIdx, y: channelY, rate: fl.alloc!.ratePerMin });
+        inputLaneRowTapY.set(fl.laneIdx, list);
+      } else if (feedingLanes.length > 1) {
+        // Explicit UNIFICADOR (Merger / Pipe Junction) combining 2+ overflow branches right before the row!
+        const mergeX = maxSpineX + 26;
+        rowEntryX = mergeX;
+        const kind = form === 'solid' ? 'merger' : 'pipe-junction';
+        if (kind === 'merger') mergerCount++;
+        else pipeJunctionCount++;
+
+        const firstRate = feedingLanes[0].alloc!.ratePerMin;
+        const secondRate = feedingLanes
+          .slice(1)
+          .reduce((s, fl) => s + fl.alloc!.ratePerMin, 0);
+
+        junctions.push({
+          id: `j_${juncId++}`,
+          kind,
+          role: 'spine-merge',
+          itemId: inp.itemId,
+          form,
+          x: mergeX,
+          y: channelY,
+          inRate: Number(firstRate.toFixed(2)),
+          branchRate: Number(secondRate.toFixed(2)),
+          outRate: Number(remainingRate.toFixed(2)),
+          rowIndex: rIdx,
+        });
+
+        // Route each contributing spine lane cleanly into the Merger!
+        feedingLanes.forEach((fl, fIdx) => {
+          const branchY = channelY + (fIdx === 0 ? 0 : -14 * fIdx);
+          const list = inputLaneRowTapY.get(fl.laneIdx) ?? [];
+          list.push({ rowIdx: rIdx, y: branchY, rate: fl.alloc!.ratePerMin });
+          inputLaneRowTapY.set(fl.laneIdx, list);
+
+          const bRate = fl.alloc!.ratePerMin;
+          const bMk =
+            form === 'solid'
+              ? getMinRequiredBeltMk(bRate, profile.maxBeltMk)
+              : getMinRequiredPipeMk(bRate, profile.maxPipeMk);
+          const bCap = form === 'solid' ? getBeltCapacity(bMk) : getPipeCapacity(bMk);
+
+          // Horizontal run from spine lane X to mergeX
+          segments.push({
+            id: `seg_${segId++}`,
+            itemId: inp.itemId,
+            form,
+            x1: fl.lane.x,
+            y1: branchY,
+            x2: mergeX,
+            y2: branchY,
+            ratePerMin: Number(bRate.toFixed(2)),
+            mk: bMk,
+            showMkBadge: false,
+            utilization: Number(Math.min(1, bRate / bCap).toFixed(3)),
+            channelType: 'input-spine',
+            rowIndex: rIdx,
+          });
+          // Short vertical drop into merger if offset
+          if (branchY !== channelY) {
+            segments.push({
+              id: `seg_${segId++}`,
+              itemId: inp.itemId,
+              form,
+              x1: mergeX,
+              y1: branchY,
+              x2: mergeX,
+              y2: channelY,
+              ratePerMin: Number(bRate.toFixed(2)),
+              mk: bMk,
+              showMkBadge: false,
+              utilization: Number(Math.min(1, bRate / bCap).toFixed(3)),
+              channelType: 'input-spine',
+              rowIndex: rIdx,
+            });
+          }
+        });
       }
 
       // LOAD BALANCER MODE (Binary/Ternary Splitter Tree for solid lines with >= 2 machines!)
@@ -448,7 +595,6 @@ export function buildManifoldLayout(
         const levels = Math.max(1, Math.ceil(Math.log2(ports.length)));
         const levelStepY = (treeBottomY - treeTopY) / Math.max(1, levels);
 
-        // Recursive balanced splitter tree builder
         const buildTree = (
           slice: typeof ports,
           level: number,
@@ -459,7 +605,6 @@ export function buildManifoldLayout(
             return { x: p.x, y: p.y };
           }
           const y = treeTopY + level * levelStepY;
-          // Use 3-way split when length === 3 (exact Satisfactory 1->3 splitter!)
           const groups =
             slice.length === 3
               ? [[slice[0]], [slice[1]], [slice[2]]]
@@ -482,7 +627,9 @@ export function buildManifoldLayout(
           splitterCount++;
           junctions.push({
             id: `j_${juncId++}`,
-            kind: 'splitter',
+            kind: 'balancer',
+            role: 'balancer-tree',
+            splitRatioLabel: `1:${children.length}`,
             itemId: inp.itemId,
             form,
             x: cx,
@@ -497,7 +644,6 @@ export function buildManifoldLayout(
             const segMk = getMinRequiredBeltMk(ch.rate, profile.maxBeltMk);
             const cap = getBeltCapacity(segMk);
             const util = Number(Math.min(1, ch.rate / cap).toFixed(3));
-            // Horizontal branch to child X
             if (Math.abs(ch.target.x - cx) > 1) {
               segments.push({
                 id: `seg_${segId++}`,
@@ -515,7 +661,6 @@ export function buildManifoldLayout(
                 rowIndex: rIdx,
               });
             }
-            // Vertical drop to child Y
             segments.push({
               id: `seg_${segId++}`,
               itemId: inp.itemId,
@@ -539,12 +684,11 @@ export function buildManifoldLayout(
         const root = buildTree(ports, 0, remainingRate);
         const rootMk = getMinRequiredBeltMk(remainingRate, profile.maxBeltMk);
         const rootCap = getBeltCapacity(rootMk);
-        // Connect spine X horizontally into the tree root splitter
         segments.push({
           id: `seg_${segId++}`,
           itemId: inp.itemId,
           form,
-          x1: spineX,
+          x1: rowEntryX,
           y1: treeTopY,
           x2: root.x,
           y2: treeTopY,
@@ -558,7 +702,7 @@ export function buildManifoldLayout(
         return;
       }
 
-      let prevX = spineX;
+      let prevX = rowEntryX;
       let prevMk = -1;
 
       for (let c = 0; c < rowMachineSlots.length; c++) {
@@ -769,6 +913,7 @@ export function buildManifoldLayout(
         junctions.push({
           id: `j_${juncId++}`,
           kind,
+          role: 'spine-split',
           itemId: lane.itemId,
           form: lane.form,
           x: lane.x,

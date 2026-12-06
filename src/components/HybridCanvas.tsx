@@ -47,8 +47,9 @@ function formatWarmUp(sec: number): string {
   return s > 0 ? `${m}m ${s}s` : `${m}m`;
 }
 
-function utilizationStroke(util: number, isFluid: boolean, baseColor: string): string {
-  if (util >= 0.95) return '#f97316';
+function utilizationStroke(util: number, isFluid: boolean, baseColor: string, itemId?: string): string {
+  if (isFluid && util >= 0.95) return '#f97316'; // Sloshing risk on fluids >= 95%
+  if (itemId === 'Desc_Coal_C') return '#f59e0b'; // Crisp amber-gold for Coal belts
   if (isFluid) return baseColor || '#38bdf8';
   return baseColor || '#22c55e';
 }
@@ -338,8 +339,9 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
           dragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
       >
-        {/* Floating Top-Left Toolbar: Layers, Manifold/Balancer, Direction & Build Guide */}
-        <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-1.5 bg-[#0e1520]/95 backdrop-blur-md border border-slate-700/80 rounded-lg p-1.5 shadow-xl">
+        {/* Non-overlapping Floating Top Bar (Left Controls + Right Zoom/Export) */}
+        <div className="absolute top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1 bg-[#0e1520]/95 backdrop-blur-md border border-slate-700/80 rounded-lg p-1 shadow-xl">
           {(
             [
               { id: 'all', label: isPt ? 'Tudo' : 'All', icon: <Layers className="w-3.5 h-3.5" /> },
@@ -440,70 +442,86 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
             <ClipboardList className="w-3.5 h-3.5 text-emerald-400" />
             <span>{isPt ? 'Passo a Passo' : 'Build Guide'}</span>
           </button>
-        </div>
+          </div>
 
-        {/* Floating Top-Right Zoom & SVG / PNG Export */}
-        <div className="absolute top-3 right-3 z-20 flex items-center gap-1 bg-[#0e1520]/95 backdrop-blur-md border border-slate-700/80 rounded-lg p-1 shadow-xl">
-          <button
-            onClick={() => setTransform((p) => ({ ...p, scale: Math.min(2.4, p.scale * 1.18) }))}
-            className="p-1.5 rounded text-slate-300 hover:bg-slate-800 cursor-pointer"
-            title="Zoom +"
-          >
-            <ZoomIn className="w-4 h-4" />
-          </button>
-          <span className="text-[11px] font-mono text-slate-400 px-1 min-w-[42px] text-center">
-            {Math.round(transform.scale * 100)}%
-          </span>
-          <button
-            onClick={() => setTransform((p) => ({ ...p, scale: Math.max(0.2, p.scale * 0.85) }))}
-            className="p-1.5 rounded text-slate-300 hover:bg-slate-800 cursor-pointer"
-            title="Zoom -"
-          >
-            <ZoomOut className="w-4 h-4" />
-          </button>
-          <button
-            onClick={fitToView}
-            className="p-1.5 rounded text-slate-300 hover:bg-slate-800 cursor-pointer"
-            title={isPt ? 'Centralizar' : 'Fit to view'}
-          >
-            <RotateCcw className="w-4 h-4" />
-          </button>
-          <div className="h-4 w-px bg-slate-700 mx-0.5" />
-          <button
-            onClick={handleExportSvg}
-            className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
-            title={isPt ? 'Exportar SVG vetorial' : 'Export vector SVG'}
-          >
-            <Download className="w-3.5 h-3.5 text-amber-400" />
-            <span>SVG</span>
-          </button>
-          <button
-            onClick={handleExportPng}
-            className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
-            title={isPt ? 'Exportar imagem PNG 2x de alta resolução com resumo' : 'Export 2x Hi-Res PNG with summary'}
-          >
-            <ImageIcon className="w-3.5 h-3.5 text-sky-400" />
-            <span>PNG</span>
-          </button>
+          <div className="pointer-events-auto flex items-center gap-1 bg-[#0e1520]/95 backdrop-blur-md border border-slate-700/80 rounded-lg p-1 shadow-xl">
+            <button
+              onClick={() => setTransform((p) => ({ ...p, scale: Math.min(2.4, p.scale * 1.18) }))}
+              className="p-1.5 rounded text-slate-300 hover:bg-slate-800 cursor-pointer"
+              title="Zoom +"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <span className="text-[11px] font-mono text-slate-400 px-1 min-w-[40px] text-center">
+              {Math.round(transform.scale * 100)}%
+            </span>
+            <button
+              onClick={() => setTransform((p) => ({ ...p, scale: Math.max(0.2, p.scale * 0.85) }))}
+              className="p-1.5 rounded text-slate-300 hover:bg-slate-800 cursor-pointer"
+              title="Zoom -"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={fitToView}
+              className="p-1.5 rounded text-slate-300 hover:bg-slate-800 cursor-pointer"
+              title={isPt ? 'Centralizar' : 'Fit to view'}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+            <div className="h-4 w-px bg-slate-700 mx-0.5" />
+            <button
+              onClick={handleExportSvg}
+              className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+              title={isPt ? 'Exportar SVG vetorial' : 'Export vector SVG'}
+            >
+              <Download className="w-3.5 h-3.5 text-amber-400" />
+              <span>SVG</span>
+            </button>
+            <button
+              onClick={handleExportPng}
+              className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+              title={isPt ? 'Exportar imagem PNG 2x de alta resolução com resumo' : 'Export 2x Hi-Res PNG with summary'}
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-sky-400" />
+              <span>PNG</span>
+            </button>
+          </div>
         </div>
 
         {/* Legend Pill (Bottom-Left) */}
-        <div className="absolute bottom-3 left-3 z-20 flex items-center gap-3 px-3 py-1.5 rounded-lg bg-[#0e1520]/90 border border-slate-800 text-[10px] font-mono text-slate-400">
+        <div className="absolute bottom-3 left-3 z-20 flex flex-wrap items-center gap-3 px-3 py-1.5 rounded-lg bg-[#0e1520]/95 border border-slate-800 text-[10px] font-mono text-slate-300">
           <span className="flex items-center gap-1.5">
-            <span className="w-4 h-1 rounded-full bg-emerald-400 inline-block" />
-            {isPt ? 'Esteira' : 'Belt'}
+            <span className="w-4 h-1 rounded-full bg-amber-400 inline-block" />
+            {isPt ? 'Esteira ▶' : 'Belt ▶'}
           </span>
           <span className="flex items-center gap-1.5">
             <span className="w-4 h-1 border-t-2 border-dashed border-sky-400 inline-block" />
-            {isPt ? 'Cano' : 'Pipe'}
+            {isPt ? 'Cano ▶' : 'Pipe ▶'}
           </span>
-          <span className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-xs border border-amber-400 bg-amber-500/20 inline-block" />
-            Splitter / Merger
+          <span className="flex items-center gap-1">
+            <span className="px-1 py-0.2 rounded bg-amber-500/20 border border-amber-400 text-amber-300 font-bold text-[9px]">
+              DIV
+            </span>
+            {isPt ? 'Divisor' : 'Splitter'}
           </span>
-          <span className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full border border-sky-400 bg-sky-500/20 inline-block" />
-            Pipe Junction
+          <span className="flex items-center gap-1">
+            <span className="px-1 py-0.2 rounded bg-emerald-500/20 border border-emerald-400 text-emerald-300 font-bold text-[9px]">
+              UNI
+            </span>
+            {isPt ? 'Unificador' : 'Merger'}
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="px-1 py-0.2 rounded bg-purple-500/20 border border-purple-400 text-purple-300 font-bold text-[9px]">
+              BAL
+            </span>
+            Load Balancer
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="w-3 h-3 rounded-full border border-sky-400 bg-sky-500/20 inline-flex items-center justify-center text-[8px] text-sky-300 font-bold">
+              +
+            </span>
+            {isPt ? 'Junção Cano' : 'Pipe Junction'}
           </span>
         </div>
 
@@ -569,7 +587,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
 
               const strokeColor = isHighlighted
                 ? '#f59e0b'
-                : utilizationStroke(edge.utilization, isFluid, item?.color || '#34d399');
+                : utilizationStroke(edge.utilization, isFluid, item?.color || '#34d399', edge.itemId);
 
               const badgeText = `${formatRate(edge.ratePerMin)}${isFluid ? ' m³/m' : '/m'} · ${
                 edge.parallelLines > 1 ? `${edge.parallelLines}× ` : ''
@@ -831,7 +849,9 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                           {solvedNode.machineCount}×
                         </span>
                         <span className="font-semibold text-xs text-slate-100 truncate">
-                          {t(machine?.name, locale)} — {t(recipe?.name, locale)}
+                          {solvedNode.isPowerNode
+                            ? t(recipe?.name, locale)
+                            : `${t(machine?.name, locale)} — ${t(recipe?.name, locale)}`}
                         </span>
                         <span
                           className={`font-mono text-[11px] font-semibold shrink-0 ${
@@ -938,7 +958,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                     );
                   })}
 
-                  {/* Spine Lane Header Pills */}
+                  {/* Spine Lane Header Pills (Shows exact incoming Belt/Pipe Mk AND Rate!) */}
                   {mf.inputSpineLanes.map((lane, idx) => {
                     const visible = isVisibleByLayer(lane.form);
                     const it = GAME_DATA.items[lane.itemId];
@@ -946,6 +966,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                     const isHi = highlightedItemId === lane.itemId;
                     const dimmed =
                       !visible || (highlightedItemId !== null && highlightedItemId !== lane.itemId);
+                    const strokeC = utilizationStroke(0, isFluid, it?.color || '#38bdf8', lane.itemId);
                     return (
                       <g
                         key={`in-lane-hdr-${idx}`}
@@ -955,32 +976,35 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                         onMouseLeave={() => setHighlightedItemId(null)}
                         className="cursor-pointer"
                       >
+                        <title>
+                          {`${t(it?.name, locale)} — ${isFluid ? `Cano Mk.${lane.mk}` : `Esteira Mk.${lane.mk}`} #${lane.laneNumber}: ${lane.ratePerMin}${isFluid ? ' m³/min' : '/min'}`}
+                        </title>
                         <rect
-                          x={-15}
+                          x={-24}
                           y={-1}
-                          width={30}
-                          height={15}
+                          width={48}
+                          height={16}
                           rx={4}
                           fill="#0b1118"
-                          stroke={isHi ? '#f59e0b' : it?.color || '#38bdf8'}
-                          strokeWidth={1.1}
+                          stroke={isHi ? '#ffffff' : strokeC}
+                          strokeWidth={1.2}
                         />
                         <text
-                          y={6.5}
+                          y={7}
                           textAnchor="middle"
                           dominantBaseline="central"
                           fill={isFluid ? '#7dd3fc' : '#fde68a'}
-                          fontSize={8.5}
+                          fontSize={8}
                           fontFamily="JetBrains Mono, monospace"
                           fontWeight={700}
                         >
-                          {isFluid ? `P${lane.mk}` : `M${lane.mk}`}
+                          {isFluid ? `P${lane.mk}` : `M${lane.mk}`}·{formatRate(lane.ratePerMin)}
                         </text>
                       </g>
                     );
                   })}
 
-                  {/* Manifold / Balancer Segments */}
+                  {/* Manifold / Balancer Segments with Directional Flow Chevrons */}
                   {mf.segments.map((seg) => {
                     const visible = isVisibleByLayer(seg.form);
                     const it = GAME_DATA.items[seg.itemId];
@@ -989,15 +1013,40 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                     const dimmed =
                       !visible || (highlightedItemId !== null && highlightedItemId !== seg.itemId);
                     const strokeCol = isHi
-                      ? '#f59e0b'
-                      : utilizationStroke(seg.utilization, isFluid, it?.color || '#34d399');
+                      ? '#fde047'
+                      : utilizationStroke(seg.utilization, isFluid, it?.color || '#34d399', seg.itemId);
 
-                    const midX = (seg.x1 + seg.x2) / 2;
+                    const maxSpineX =
+                      mf.inputSpineLanes.length > 0
+                        ? mf.inputSpineLanes[mf.inputSpineLanes.length - 1].x
+                        : 0;
+                    const effectiveX1 =
+                      seg.channelType === 'input-bus' && seg.x1 <= maxSpineX + 2
+                        ? maxSpineX + 36
+                        : seg.x1;
+                    const midX = (effectiveX1 + seg.x2) / 2;
                     const midY = (seg.y1 + seg.y2) / 2;
-                    const len = Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1);
+                    const segLen = Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1);
+                    const busLen = Math.hypot(seg.x2 - effectiveX1, seg.y2 - seg.y1);
                     const isHorizontalBus =
                       (seg.channelType === 'input-bus' || seg.channelType === 'output-bus') &&
-                      len >= 48;
+                      busLen >= 40;
+                    const isVerticalSpineOverflow =
+                      seg.channelType === 'input-spine' &&
+                      Math.abs(seg.x2 - seg.x1) < 1 &&
+                      segLen >= 70 &&
+                      !seg.showMkBadge;
+
+                    // Compute directional arrow angle & position
+                    const dx = seg.x2 - seg.x1;
+                    const dy = seg.y2 - seg.y1;
+                    const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+                    const showArrow =
+                      (seg.channelType === 'input-drop' && segLen >= 20) ||
+                      (seg.channelType === 'output-drop' && segLen >= 20) ||
+                      (seg.channelType === 'input-spine' && segLen >= 42);
+                    const arrowX = seg.x1 + dx * 0.62;
+                    const arrowY = seg.y1 + dy * 0.62;
 
                     return (
                       <g
@@ -1037,12 +1086,51 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                           strokeDasharray={isFluid ? '6 4' : undefined}
                           strokeLinecap="round"
                         />
+
+                        {/* Directional Flow Chevron so user instantly sees flow direction */}
+                        {showArrow && (
+                          <polygon
+                            points="-4,-3.2 4.5,0 -4,3.2"
+                            fill={strokeCol}
+                            stroke="#0b1118"
+                            strokeWidth={0.7}
+                            transform={`translate(${arrowX}, ${arrowY}) rotate(${angleDeg})`}
+                          />
+                        )}
+
+                        {/* Overflow rate badge on vertical spine segments after a Splitter */}
+                        {isVerticalSpineOverflow && (
+                          <g transform={`translate(${seg.x1}, ${(seg.y1 + seg.y2) / 2})`}>
+                            <rect
+                              x={-16}
+                              y={-8}
+                              width={32}
+                              height={16}
+                              rx={4}
+                              fill="#0b1118"
+                              stroke={strokeCol}
+                              strokeWidth={0.9}
+                            />
+                            <text
+                              textAnchor="middle"
+                              dominantBaseline="central"
+                              fill="#fde68a"
+                              fontSize={8}
+                              fontFamily="JetBrains Mono, monospace"
+                              fontWeight={700}
+                            >
+                              {formatRate(seg.ratePerMin)}
+                            </text>
+                          </g>
+                        )}
+
+                        {/* Flow rate & directional arrow on horizontal bus segments */}
                         {isHorizontalBus && (
                           <g transform={`translate(${midX}, ${midY})`}>
                             <rect
-                              x={seg.showMkBadge ? -27 : -18}
+                              x={seg.showMkBadge ? -30 : -20}
                               y={-8.5}
-                              width={seg.showMkBadge ? 54 : 36}
+                              width={seg.showMkBadge ? 60 : 40}
                               height={17}
                               rx={4}
                               fill="#0b1118"
@@ -1058,8 +1146,8 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                               fontWeight={600}
                             >
                               {seg.showMkBadge
-                                ? `${isFluid ? `P${seg.mk}` : `M${seg.mk}`}·${formatRate(seg.ratePerMin)}`
-                                : formatRate(seg.ratePerMin)}
+                                ? `${isFluid ? `P${seg.mk}` : `M${seg.mk}`}·${formatRate(seg.ratePerMin)}▶`
+                                : `${formatRate(seg.ratePerMin)}▶`}
                             </text>
                           </g>
                         )}
@@ -1067,7 +1155,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                     );
                   })}
 
-                  {/* Splitters, Mergers & Pipe Junctions */}
+                  {/* Clear High-Contrast DIV (Divisor), UNI (Unificador), BAL (Load Balancer) & Pipe Junctions */}
                   {mf.junctions.map((j) => {
                     const visible = isVisibleByLayer(j.form);
                     const it = GAME_DATA.items[j.itemId];
@@ -1075,13 +1163,40 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                     const dimmed =
                       !visible || (highlightedItemId !== null && highlightedItemId !== j.itemId);
                     const isPipe = j.kind === 'pipe-junction';
+                    const isBalancer = j.kind === 'balancer';
+                    const isMerger = j.kind === 'merger';
+                    const isSpineNode = j.role === 'spine-split' || j.role === 'spine-merge';
+
                     const accent = isHi
-                      ? '#f59e0b'
+                      ? '#fde047'
                       : isPipe
                       ? '#38bdf8'
-                      : j.kind === 'splitter'
-                      ? '#f59e0b'
-                      : '#10b981';
+                      : isBalancer
+                      ? '#c084fc'
+                      : isMerger
+                      ? '#10b981'
+                      : '#f59e0b';
+
+                    const fillBg = isPipe
+                      ? '#082f49'
+                      : isBalancer
+                      ? '#3b0764'
+                      : isMerger
+                      ? '#064e3b'
+                      : '#451a03';
+
+                    const shortCode = isBalancer
+                      ? j.splitRatioLabel || 'BAL'
+                      : isMerger
+                      ? isPt
+                        ? 'UNI'
+                        : 'MRG'
+                      : isPt
+                      ? 'DIV'
+                      : 'SPL';
+
+                    const badgeW = isSpineNode || isBalancer ? 30 : 26;
+                    const badgeH = isSpineNode || isBalancer ? 18 : 16;
 
                     return (
                       <g
@@ -1093,34 +1208,43 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                         className="cursor-pointer"
                       >
                         <title>
-                          {`${j.kind.toUpperCase()} — ${t(it?.name, locale)}: ${j.inRate} → ${j.branchRate} + ${j.outRate}`}
+                          {isMerger
+                            ? `${isPt ? 'UNIFICADOR (Merger)' : 'MERGER'} — ${t(it?.name, locale)}: ${j.inRate} + ${j.branchRate} → ${j.outRate}/min`
+                            : isBalancer
+                            ? `LOAD BALANCER (${j.splitRatioLabel}) — ${t(it?.name, locale)}: ${j.inRate} → ${j.branchRate}/min cada saída`
+                            : `${isPipe ? (isPt ? 'JUNÇÃO DE CANO' : 'PIPE JUNCTION') : isPt ? 'DIVISOR (Splitter)' : 'SPLITTER'} — ${t(it?.name, locale)}: ${j.inRate} → ${j.branchRate} + ${j.outRate}`}
                         </title>
                         {isPipe ? (
                           <>
-                            <circle r={8} fill="#0b1622" stroke={accent} strokeWidth={1.6} />
-                            <circle r={3} fill={accent} />
+                            <circle r={9} fill={fillBg} stroke={accent} strokeWidth={1.8} />
+                            <path
+                              d="M -4 0 H 4 M 0 -4 V 4"
+                              stroke={accent}
+                              strokeWidth={1.8}
+                              strokeLinecap="round"
+                            />
                           </>
                         ) : (
                           <>
                             <rect
-                              x={-8}
-                              y={-8}
-                              width={16}
-                              height={16}
-                              rx={3.5}
-                              fill="#111827"
+                              x={-badgeW / 2}
+                              y={-badgeH / 2}
+                              width={badgeW}
+                              height={badgeH}
+                              rx={4}
+                              fill={fillBg}
                               stroke={accent}
-                              strokeWidth={1.6}
+                              strokeWidth={isSpineNode || isBalancer ? 2 : 1.6}
                             />
                             <text
                               textAnchor="middle"
                               dominantBaseline="central"
-                              fill={accent}
-                              fontSize={9}
+                              fill="#ffffff"
+                              fontSize={8}
                               fontFamily="JetBrains Mono, monospace"
-                              fontWeight={700}
+                              fontWeight={800}
                             >
-                              {j.kind === 'splitter' ? 'S' : 'M'}
+                              {shortCode}
                             </text>
                           </>
                         )}
