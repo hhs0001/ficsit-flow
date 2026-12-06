@@ -47,11 +47,65 @@ function formatWarmUp(sec: number): string {
   return s > 0 ? `${m}m ${s}s` : `${m}m`;
 }
 
-function utilizationStroke(util: number, isFluid: boolean, baseColor: string, itemId?: string): string {
-  if (isFluid && util >= 0.95) return '#f97316'; // Sloshing risk on fluids >= 95%
-  if (itemId === 'Desc_Coal_C') return '#f59e0b'; // Crisp amber-gold for Coal belts
+// Distinct high-contrast color palettes per physical main line (#1, #2, #3...)
+// so parallel belts and parallel water pipes crossing each other NEVER visually blend!
+const SOLID_LANE_PALETTE = ['#f59e0b', '#fb7185', '#a3e635', '#e879f9', '#fb923c', '#facc15'];
+const FLUID_LANE_PALETTE = ['#22d3ee', '#60a5fa', '#2dd4bf', '#a78bfa', '#38bdf8', '#818cf8'];
+
+function getLaneStrokeColor(
+  isFluid: boolean,
+  laneNumber: number | undefined,
+  baseColor: string,
+  itemId?: string,
+  util = 0
+): string {
+  if (laneNumber !== undefined && laneNumber >= 1) {
+    const palette = isFluid ? FLUID_LANE_PALETTE : SOLID_LANE_PALETTE;
+    return palette[(laneNumber - 1) % palette.length];
+  }
+  if (isFluid && util >= 0.95) return '#f97316';
+  if (itemId === 'Desc_Coal_C') return '#f59e0b';
   if (isFluid) return baseColor || '#38bdf8';
   return baseColor || '#22c55e';
+}
+
+/**
+ * Builds an SVG path string for a segment, inserting clean semicircle arc-jumps (bridges)
+ * wherever a horizontal segment crosses a vertical line belonging to a DIFFERENT lane!
+ */
+function buildSegmentPathWithJumps(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  crossingXs: number[]
+): string {
+  if (Math.abs(y1 - y2) > 0.5 || crossingXs.length === 0) {
+    return `M ${x1} ${y1} L ${x2} ${y2}`;
+  }
+  const minX = Math.min(x1, x2);
+  const maxX = Math.max(x1, x2);
+  const dir = x2 >= x1 ? 1 : -1;
+  const r = 6.5;
+
+  const valid = crossingXs
+    .filter((cx) => cx > minX + r + 3 && cx < maxX - r - 3)
+    .sort((a, b) => (dir === 1 ? a - b : b - a));
+
+  if (valid.length === 0) {
+    return `M ${x1} ${y1} L ${x2} ${y2}`;
+  }
+
+  let d = `M ${x1} ${y1}`;
+  for (const cx of valid) {
+    const preX = cx - dir * r;
+    const postX = cx + dir * r;
+    // Always arc cleanly upward (sweep = 1 when going L->R, 0 when R->L)
+    const sweep = dir === 1 ? 1 : 0;
+    d += ` L ${preX} ${y1} A ${r} ${r} 0 0 ${sweep} ${postX} ${y1}`;
+  }
+  d += ` L ${x2} ${y2}`;
+  return d;
 }
 
 export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
@@ -87,6 +141,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
   const [checklistMode, setChecklistMode] = useState(false);
   const [buildDrawerOpen, setBuildDrawerOpen] = useState(false);
   const [previewBpNode, setPreviewBpNode] = useState<SolvedNode | null>(null);
+  const [hoveredLaneKey, setHoveredLaneKey] = useState<string | null>(null);
 
   // Build deterministic Smart Manifold OR Load Balancer layouts for all nodes
   const manifolds = useMemo<Record<string, ManifoldLayout>>(() => {
@@ -593,7 +648,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
 
               const strokeColor = isHighlighted
                 ? '#f59e0b'
-                : utilizationStroke(edge.utilization, isFluid, item?.color || '#34d399', edge.itemId);
+                : getLaneStrokeColor(isFluid, undefined, item?.color || '#34d399', edge.itemId, edge.utilization);
 
               const badgeText = `${formatRate(edge.ratePerMin)}${isFluid ? ' m³/m' : '/m'} · ${
                 edge.parallelLines > 1 ? `${edge.parallelLines}× ` : ''
@@ -964,202 +1019,279 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                     );
                   })}
 
-                  {/* Spine Lane Header Pills (Shows exact incoming Belt/Pipe Mk AND Rate!) */}
+                  {/* Spine Lane Header Pills (Distinct color + #1/#2/#3 lane ID + Mk & exact rate!) */}
                   {mf.inputSpineLanes.map((lane, idx) => {
                     const visible = isVisibleByLayer(lane.form);
                     const it = GAME_DATA.items[lane.itemId];
                     const isFluid = lane.form !== 'solid';
-                    const isHi = highlightedItemId === lane.itemId;
+                    const laneKey = `${lane.itemId}:${lane.laneNumber}`;
+                    const isHi =
+                      hoveredLaneKey === laneKey ||
+                      (hoveredLaneKey === null && highlightedItemId === lane.itemId);
                     const dimmed =
-                      !visible || (highlightedItemId !== null && highlightedItemId !== lane.itemId);
-                    const strokeC = utilizationStroke(0, isFluid, it?.color || '#38bdf8', lane.itemId);
+                      !visible ||
+                      (hoveredLaneKey !== null && hoveredLaneKey !== laneKey) ||
+                      (hoveredLaneKey === null &&
+                        highlightedItemId !== null &&
+                        highlightedItemId !== lane.itemId);
+                    const strokeC = getLaneStrokeColor(
+                      isFluid,
+                      lane.laneNumber,
+                      it?.color || '#38bdf8',
+                      lane.itemId
+                    );
                     return (
                       <g
                         key={`in-lane-hdr-${idx}`}
                         transform={`translate(${lane.x}, ${mf.headerHeight + 2})`}
                         opacity={dimmed ? 0.14 : 1}
-                        onMouseEnter={() => setHighlightedItemId(lane.itemId)}
-                        onMouseLeave={() => setHighlightedItemId(null)}
+                        onMouseEnter={() => {
+                          setHoveredLaneKey(laneKey);
+                          setHighlightedItemId(lane.itemId);
+                        }}
+                        onMouseLeave={() => {
+                          setHoveredLaneKey(null);
+                          setHighlightedItemId(null);
+                        }}
                         className="cursor-pointer"
                       >
                         <title>
-                          {`${t(it?.name, locale)} — ${isFluid ? `Cano Mk.${lane.mk}` : `Esteira Mk.${lane.mk}`} #${lane.laneNumber}: ${lane.ratePerMin}${isFluid ? ' m³/min' : '/min'}`}
+                          {`${t(it?.name, locale)} — ${isFluid ? `Cano #${lane.laneNumber} (Mk.${lane.mk})` : `Esteira #${lane.laneNumber} (Mk.${lane.mk})`}: ${lane.ratePerMin}${isFluid ? ' m³/min' : '/min'}`}
                         </title>
                         <rect
-                          x={-24}
+                          x={-26}
                           y={-1}
-                          width={48}
-                          height={16}
-                          rx={4}
+                          width={52}
+                          height={17}
+                          rx={isFluid ? 8.5 : 4}
                           fill="#0b1118"
                           stroke={isHi ? '#ffffff' : strokeC}
-                          strokeWidth={1.2}
+                          strokeWidth={isHi ? 2 : 1.4}
                         />
                         <text
-                          y={7}
+                          y={7.5}
                           textAnchor="middle"
                           dominantBaseline="central"
-                          fill={isFluid ? '#7dd3fc' : '#fde68a'}
-                          fontSize={8}
+                          fill={strokeC}
+                          fontSize={7.8}
                           fontFamily="JetBrains Mono, monospace"
-                          fontWeight={700}
+                          fontWeight={800}
                         >
-                          {isFluid ? `P${lane.mk}` : `M${lane.mk}`}·{formatRate(lane.ratePerMin)}
+                          #{lane.laneNumber} {formatRate(lane.ratePerMin)}
                         </text>
                       </g>
                     );
                   })}
 
-                  {/* Manifold / Balancer Segments with Directional Flow Chevrons */}
-                  {mf.segments.map((seg) => {
-                    const visible = isVisibleByLayer(seg.form);
-                    const it = GAME_DATA.items[seg.itemId];
-                    const isFluid = seg.form !== 'solid';
-                    const isHi = highlightedItemId === seg.itemId;
-                    const dimmed =
-                      !visible || (highlightedItemId !== null && highlightedItemId !== seg.itemId);
-                    const strokeCol = isHi
-                      ? '#fde047'
-                      : utilizationStroke(seg.utilization, isFluid, it?.color || '#34d399', seg.itemId);
-
-                    const maxSpineX =
-                      mf.inputSpineLanes.length > 0
-                        ? mf.inputSpineLanes[mf.inputSpineLanes.length - 1].x
-                        : 0;
-                    const effectiveX1 =
-                      seg.channelType === 'input-bus' && seg.x1 <= maxSpineX + 46
-                        ? maxSpineX + 58
-                        : seg.x1;
-                    const midX = (effectiveX1 + seg.x2) / 2;
-                    const midY = (seg.y1 + seg.y2) / 2;
-                    const segLen = Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1);
-                    const busLen = Math.hypot(seg.x2 - effectiveX1, seg.y2 - seg.y1);
-                    const isHorizontalBus =
-                      (seg.channelType === 'input-bus' || seg.channelType === 'output-bus') &&
-                      busLen >= 40;
-                    const isVerticalSpineOverflow =
-                      seg.channelType === 'input-spine' &&
-                      Math.abs(seg.x2 - seg.x1) < 1 &&
-                      segLen >= 70 &&
-                      !seg.showMkBadge;
-
-                    // Compute directional arrow angle & position
-                    const dx = seg.x2 - seg.x1;
-                    const dy = seg.y2 - seg.y1;
-                    const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
-                    const showArrow =
-                      (seg.channelType === 'input-drop' && segLen >= 20) ||
-                      (seg.channelType === 'output-drop' && segLen >= 20) ||
-                      (seg.channelType === 'input-spine' && segLen >= 42);
-                    const arrowX = seg.x1 + dx * 0.62;
-                    const arrowY = seg.y1 + dy * 0.62;
-
-                    return (
-                      <g
-                        key={seg.id}
-                        opacity={dimmed ? 0.12 : 1}
-                        onMouseEnter={() => setHighlightedItemId(seg.itemId)}
-                        onMouseLeave={() => setHighlightedItemId(null)}
-                        className="cursor-pointer transition-opacity duration-100"
-                      >
-                        <line
-                          x1={seg.x1}
-                          y1={seg.y1}
-                          x2={seg.x2}
-                          y2={seg.y2}
-                          stroke="#0e141d"
-                          strokeWidth={isFluid ? 8.5 : 7}
-                          strokeLinecap="round"
-                        />
-                        {isFluid && (
-                          <line
-                            x1={seg.x1}
-                            y1={seg.y1}
-                            x2={seg.x2}
-                            y2={seg.y2}
-                            stroke="#0c4a6e"
-                            strokeWidth={5.5}
-                            strokeLinecap="round"
-                          />
-                        )}
-                        <line
-                          x1={seg.x1}
-                          y1={seg.y1}
-                          x2={seg.x2}
-                          y2={seg.y2}
-                          stroke={strokeCol}
-                          strokeWidth={isHi ? 3.8 : isFluid ? 2.6 : 2.8}
-                          strokeDasharray={isFluid ? '6 4' : undefined}
-                          strokeLinecap="round"
-                        />
-
-                        {/* Directional Flow Chevron so user instantly sees flow direction */}
-                        {showArrow && (
-                          <polygon
-                            points="-4,-3.2 4.5,0 -4,3.2"
-                            fill={strokeCol}
-                            stroke="#0b1118"
-                            strokeWidth={0.7}
-                            transform={`translate(${arrowX}, ${arrowY}) rotate(${angleDeg})`}
-                          />
-                        )}
-
-                        {/* Overflow rate badge on vertical spine segments after a Splitter */}
-                        {isVerticalSpineOverflow && (
-                          <g transform={`translate(${seg.x1}, ${(seg.y1 + seg.y2) / 2})`}>
-                            <rect
-                              x={-16}
-                              y={-8}
-                              width={32}
-                              height={16}
-                              rx={4}
-                              fill="#0b1118"
-                              stroke={strokeCol}
-                              strokeWidth={0.9}
-                            />
-                            <text
-                              textAnchor="middle"
-                              dominantBaseline="central"
-                              fill="#fde68a"
-                              fontSize={8}
-                              fontFamily="JetBrains Mono, monospace"
-                              fontWeight={700}
-                            >
-                              {formatRate(seg.ratePerMin)}
-                            </text>
-                          </g>
-                        )}
-
-                        {/* Flow rate & directional arrow on horizontal bus segments */}
-                        {isHorizontalBus && (
-                          <g transform={`translate(${midX}, ${midY})`}>
-                            <rect
-                              x={seg.showMkBadge ? -30 : -20}
-                              y={-8.5}
-                              width={seg.showMkBadge ? 60 : 40}
-                              height={17}
-                              rx={4}
-                              fill="#0b1118"
-                              stroke={seg.showMkBadge ? strokeCol : '#1e293b'}
-                              strokeWidth={0.9}
-                            />
-                            <text
-                              textAnchor="middle"
-                              dominantBaseline="central"
-                              fill="#e2e8f0"
-                              fontSize={8.5}
-                              fontFamily="JetBrains Mono, monospace"
-                              fontWeight={600}
-                            >
-                              {seg.showMkBadge
-                                ? `${isFluid ? `P${seg.mk}` : `M${seg.mk}`}·${formatRate(seg.ratePerMin)}▶`
-                                : `${formatRate(seg.ratePerMin)}▶`}
-                            </text>
-                          </g>
-                        )}
-                      </g>
+                  {/* Manifold / Balancer Segments with Per-Line Colors, Arc-Jump Bridges & Flow Chevrons */}
+                  {(() => {
+                    // Collect all vertical spine segments so horizontal lines draw clean arc-jump bridges over them!
+                    const verticalSpines = mf.segments.filter(
+                      (s) =>
+                        Math.abs(s.x1 - s.x2) < 1 &&
+                        (s.channelType === 'input-spine' || s.channelType === 'output-spine')
                     );
-                  })}
+
+                    // Draw vertical segments first, then horizontal segments with arc-jumps on top!
+                    const orderedSegs = [...mf.segments].sort((a, b) => {
+                      const aHoriz = Math.abs(a.y1 - a.y2) < 1 ? 1 : 0;
+                      const bHoriz = Math.abs(b.y1 - b.y2) < 1 ? 1 : 0;
+                      return aHoriz - bHoriz;
+                    });
+
+                    return orderedSegs.map((seg) => {
+                      const visible = isVisibleByLayer(seg.form);
+                      const it = GAME_DATA.items[seg.itemId];
+                      const isFluid = seg.form !== 'solid';
+                      const laneKey =
+                        seg.laneNumber !== undefined ? `${seg.itemId}:${seg.laneNumber}` : null;
+                      const isHi =
+                        (hoveredLaneKey !== null && laneKey === hoveredLaneKey) ||
+                        (hoveredLaneKey === null && highlightedItemId === seg.itemId);
+                      const dimmed =
+                        !visible ||
+                        (hoveredLaneKey !== null && laneKey !== hoveredLaneKey) ||
+                        (hoveredLaneKey === null &&
+                          highlightedItemId !== null &&
+                          highlightedItemId !== seg.itemId);
+
+                      const strokeCol = isHi
+                        ? '#fef08a'
+                        : getLaneStrokeColor(
+                            isFluid,
+                            seg.laneNumber,
+                            it?.color || '#34d399',
+                            seg.itemId,
+                            seg.utilization
+                          );
+
+                      // Find vertical spine X positions that this horizontal segment crosses (from OTHER lines!)
+                      const isHorizontal = Math.abs(seg.y1 - seg.y2) < 1;
+                      const crossingXs: number[] = [];
+                      if (isHorizontal) {
+                        for (const vs of verticalSpines) {
+                          const vMinY = Math.min(vs.y1, vs.y2);
+                          const vMaxY = Math.max(vs.y1, vs.y2);
+                          const sameLane =
+                            vs.itemId === seg.itemId &&
+                            vs.laneNumber !== undefined &&
+                            vs.laneNumber === seg.laneNumber;
+                          if (!sameLane && seg.y1 > vMinY + 3 && seg.y1 < vMaxY - 3) {
+                            crossingXs.push(vs.x1);
+                          }
+                        }
+                      }
+
+                      const pathD = buildSegmentPathWithJumps(
+                        seg.x1,
+                        seg.y1,
+                        seg.x2,
+                        seg.y2,
+                        crossingXs
+                      );
+
+                      const maxSpineX =
+                        mf.inputSpineLanes.length > 0
+                          ? mf.inputSpineLanes[mf.inputSpineLanes.length - 1].x
+                          : 0;
+                      const effectiveX1 =
+                        seg.channelType === 'input-bus' && seg.x1 <= maxSpineX + 46
+                          ? maxSpineX + 58
+                          : seg.x1;
+                      const midX = (effectiveX1 + seg.x2) / 2;
+                      const midY = (seg.y1 + seg.y2) / 2;
+                      const segLen = Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1);
+                      const busLen = Math.hypot(seg.x2 - effectiveX1, seg.y2 - seg.y1);
+                      const isHorizontalBus =
+                        (seg.channelType === 'input-bus' || seg.channelType === 'output-bus') &&
+                        busLen >= 40;
+                      const isVerticalSpineOverflow =
+                        seg.channelType === 'input-spine' &&
+                        Math.abs(seg.x2 - seg.x1) < 1 &&
+                        segLen >= 70 &&
+                        !seg.showMkBadge;
+
+                      const dx = seg.x2 - seg.x1;
+                      const dy = seg.y2 - seg.y1;
+                      const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+                      const showArrow =
+                        (seg.channelType === 'input-drop' && segLen >= 20) ||
+                        (seg.channelType === 'output-drop' && segLen >= 20) ||
+                        (seg.channelType === 'input-spine' && segLen >= 42 && !isHorizontal);
+                      const arrowX = seg.x1 + dx * 0.62;
+                      const arrowY = seg.y1 + dy * 0.62;
+
+                      return (
+                        <g
+                          key={seg.id}
+                          opacity={dimmed ? 0.12 : 1}
+                          onMouseEnter={() => {
+                            if (laneKey) setHoveredLaneKey(laneKey);
+                            setHighlightedItemId(seg.itemId);
+                          }}
+                          onMouseLeave={() => {
+                            setHoveredLaneKey(null);
+                            setHighlightedItemId(null);
+                          }}
+                          className="cursor-pointer transition-opacity duration-100"
+                        >
+                          {/* Wider dark halo casing so crossings & bridges pop sharply */}
+                          <path
+                            d={pathD}
+                            fill="none"
+                            stroke="#0e141d"
+                            strokeWidth={isFluid ? 9 : 7.5}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                          {isFluid && (
+                            <path
+                              d={pathD}
+                              fill="none"
+                              stroke="#082032"
+                              strokeWidth={5.5}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          )}
+                          <path
+                            d={pathD}
+                            fill="none"
+                            stroke={strokeCol}
+                            strokeWidth={isHi ? 4 : isFluid ? 2.7 : 2.9}
+                            strokeDasharray={isFluid ? '7 4' : undefined}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+
+                          {/* Directional Flow Chevron */}
+                          {showArrow && (
+                            <polygon
+                              points="-4,-3.2 4.5,0 -4,3.2"
+                              fill={strokeCol}
+                              stroke="#0b1118"
+                              strokeWidth={0.7}
+                              transform={`translate(${arrowX}, ${arrowY}) rotate(${angleDeg})`}
+                            />
+                          )}
+
+                          {/* Overflow rate badge on vertical spine segments after a Splitter */}
+                          {isVerticalSpineOverflow && (
+                            <g transform={`translate(${seg.x1}, ${(seg.y1 + seg.y2) / 2})`}>
+                              <rect
+                                x={-16}
+                                y={-8}
+                                width={32}
+                                height={16}
+                                rx={4}
+                                fill="#0b1118"
+                                stroke={strokeCol}
+                                strokeWidth={1}
+                              />
+                              <text
+                                textAnchor="middle"
+                                dominantBaseline="central"
+                                fill={strokeCol}
+                                fontSize={8}
+                                fontFamily="JetBrains Mono, monospace"
+                                fontWeight={800}
+                              >
+                                {formatRate(seg.ratePerMin)}
+                              </text>
+                            </g>
+                          )}
+
+                          {/* Flow rate & directional arrow on horizontal bus segments */}
+                          {isHorizontalBus && (
+                            <g transform={`translate(${midX}, ${midY})`}>
+                              <rect
+                                x={seg.showMkBadge ? -30 : -20}
+                                y={-8.5}
+                                width={seg.showMkBadge ? 60 : 40}
+                                height={17}
+                                rx={4}
+                                fill="#0b1118"
+                                stroke={seg.showMkBadge ? strokeCol : '#1e293b'}
+                                strokeWidth={0.9}
+                              />
+                              <text
+                                textAnchor="middle"
+                                dominantBaseline="central"
+                                fill="#e2e8f0"
+                                fontSize={8.5}
+                                fontFamily="JetBrains Mono, monospace"
+                                fontWeight={600}
+                              >
+                                {seg.showMkBadge
+                                  ? `${isFluid ? `P${seg.mk}` : `M${seg.mk}`}·${formatRate(seg.ratePerMin)}▶`
+                                  : `${formatRate(seg.ratePerMin)}▶`}
+                              </text>
+                            </g>
+                          )}
+                        </g>
+                      );
+                    });
+                  })()}
 
                   {/* Clear High-Contrast DIV (Divisor), UNI (Unificador), BAL (Load Balancer) for BOTH Belts & Pipes! */}
                   {mf.junctions.map((j) => {

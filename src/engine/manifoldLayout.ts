@@ -16,6 +16,8 @@ export interface ManifoldSegment {
   id: string;
   itemId: string;
   form: ItemForm;
+  /** Physical spine line number (1, 2, 3...) for per-line color & hover tracing */
+  laneNumber?: number;
   x1: number;
   y1: number;
   x2: number;
@@ -487,10 +489,12 @@ export function buildManifoldLayout(
       );
 
       let rowEntryX = PADDING_X;
+      let rowLaneNumber: number | undefined = undefined;
 
       if (feedingLanes.length === 1) {
         const fl = feedingLanes[0];
         rowEntryX = fl.lane.x;
+        rowLaneNumber = fl.lane.laneNumber;
         const list = inputLaneRowTapY.get(fl.laneIdx) ?? [];
         list.push({ rowIdx: rIdx, y: channelY, rate: fl.alloc!.ratePerMin });
         inputLaneRowTapY.set(fl.laneIdx, list);
@@ -498,6 +502,7 @@ export function buildManifoldLayout(
         // Explicit UNIFICADOR (Belt Merger or Pipe Combiner) combining 2+ branches right before the row!
         const mergeX = maxSpineX + (form === 'solid' ? 24 : 44);
         rowEntryX = mergeX;
+        rowLaneNumber = feedingLanes[0].lane.laneNumber;
         const kind = form === 'solid' ? 'merger' : 'pipe-merger';
         if (kind === 'merger') mergerCount++;
         else pipeJunctionCount++;
@@ -535,11 +540,12 @@ export function buildManifoldLayout(
               : getMinRequiredPipeMk(bRate, profile.maxPipeMk);
           const bCap = form === 'solid' ? getBeltCapacity(bMk) : getPipeCapacity(bMk);
 
-          // Horizontal run from spine lane X to mergeX
+          // Horizontal run from spine lane X to mergeX (keeping THAT specific lane's color!)
           segments.push({
             id: `seg_${segId++}`,
             itemId: inp.itemId,
             form,
+            laneNumber: fl.lane.laneNumber,
             x1: fl.lane.x,
             y1: branchY,
             x2: mergeX,
@@ -557,6 +563,7 @@ export function buildManifoldLayout(
               id: `seg_${segId++}`,
               itemId: inp.itemId,
               form,
+              laneNumber: fl.lane.laneNumber,
               x1: mergeX,
               y1: branchY,
               x2: mergeX,
@@ -703,6 +710,7 @@ export function buildManifoldLayout(
           id: `seg_${segId++}`,
           itemId: inp.itemId,
           form,
+          laneNumber: rowLaneNumber,
           x1: prevX,
           y1: channelY,
           x2: port.x,
@@ -748,6 +756,7 @@ export function buildManifoldLayout(
           id: `seg_${segId++}`,
           itemId: inp.itemId,
           form,
+          laneNumber: rowLaneNumber,
           x1: port.x,
           y1: channelY,
           x2: port.x,
@@ -881,6 +890,7 @@ export function buildManifoldLayout(
         id: `seg_${segId++}`,
         itemId: lane.itemId,
         form: lane.form,
+        laneNumber: lane.laneNumber,
         x1: lane.x,
         y1: prevY,
         x2: lane.x,
