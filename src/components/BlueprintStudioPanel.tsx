@@ -16,6 +16,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  ShieldCheck,
   Tag,
   X,
   Zap,
@@ -157,14 +158,14 @@ function buildBpMachineMesh(m: Bp3DMachine): THREE.Group {
   const group = new THREE.Group();
   const accent = new THREE.Color(m.accentColor || '#f59e0b');
   const bodyMat = new THREE.MeshStandardMaterial({
-    color: m.isStorage ? '#1e293b' : '#232e3f',
-    roughness: 0.55,
-    metalness: 0.4,
+    color: m.isStorage ? '#2c3d55' : '#334155',
+    roughness: 0.48,
+    metalness: 0.38,
   });
   const darkMat = new THREE.MeshStandardMaterial({
-    color: '#0f172a',
-    roughness: 0.72,
-    metalness: 0.35,
+    color: '#1e293b',
+    roughness: 0.62,
+    metalness: 0.36,
   });
   const accentMat = new THREE.MeshStandardMaterial({
     color: accent,
@@ -392,6 +393,7 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
     includePowerGrid: true,
     includeWalls: false,
     includeExtractors: false,
+    noClipping: true,
   });
 
   // Number of side-by-side modular copies to simulate in 3D when modularTileable is ON
@@ -488,11 +490,11 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
     controls.maxDistance = 420;
     controlsRef.current = controls;
 
-    // Studio Lighting
-    const hemi = new THREE.HemisphereLight('#c7dcff', '#1e293b', 0.95);
+    // Studio Lighting (brighter industrial studio fill so every machine & belt reads clearly!)
+    const hemi = new THREE.HemisphereLight('#dcebff', '#334155', 1.35);
     scene.add(hemi);
 
-    const dir = new THREE.DirectionalLight('#fff4e0', 1.45);
+    const dir = new THREE.DirectionalLight('#fff8eb', 1.65);
     const totalW = plan.widthMeters * effectiveCopies;
     dir.position.set(totalW * 0.9 + 25, Math.max(40, plan.totalHeightMeters * 2.2), plan.lengthMeters + 30);
     dir.castShadow = true;
@@ -504,8 +506,8 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
     dir.shadow.camera.bottom = -shadowBound;
     scene.add(dir);
 
-    const rim = new THREE.DirectionalLight('#38bdf8', 0.55);
-    rim.position.set(-30, 26, -24);
+    const rim = new THREE.DirectionalLight('#60a5fa', 0.85);
+    rim.position.set(-30, 28, -24);
     scene.add(rim);
 
     // Subtle dark blueprint floor plane outside the designer
@@ -792,6 +794,26 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
         }
       }
 
+      // 2f-bis. Conveyor Lift Floor Hole Collars (clean metallic pass-through rings on slabs!)
+      if (plan.floorHoles.length > 0) {
+        const holeFrameMat = new THREE.MeshStandardMaterial({
+          color: '#475569',
+          metalness: 0.72,
+          roughness: 0.3,
+        });
+        for (const fh of plan.floorHoles) {
+          if (fh.floorIndex > maxVisibleFloor) continue;
+          const ring = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.72, 2.1), holeFrameMat);
+          ring.position.set(fh.x, fh.z - 0.25, fh.y);
+          copyGroup.add(ring);
+
+          const accentRimMat = new THREE.MeshBasicMaterial({ color: fh.color || '#38bdf8' });
+          const accentRim = new THREE.Mesh(new THREE.BoxGeometry(2.18, 0.12, 2.18), accentRimMat);
+          accentRim.position.set(fh.x, fh.z + 0.08, fh.y);
+          copyGroup.add(accentRim);
+        }
+      }
+
       // 2g. Integrated Power Poles & Catenary Power Lines
       if (options.includePowerGrid) {
         const poleMat = new THREE.MeshStandardMaterial({ color: '#64748b', metalness: 0.65, roughness: 0.35 });
@@ -802,12 +824,14 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
         });
         for (const p of plan.powerPoles) {
           if (p.floorIndex > maxVisibleFloor) continue;
-          const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.24, 5.2, 8), poleMat);
-          pole.position.set(p.x, p.z + 2.6, p.y);
+          const flH = plan.floors[p.floorIndex]?.floorHeightMeters ?? 12;
+          const poleH = plan.options.noClipping ? Math.max(6.2, flH - 1.6) : 4.5;
+          const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.24, poleH, 8), poleMat);
+          pole.position.set(p.x, p.z + poleH / 2, p.y);
           copyGroup.add(pole);
 
           const tip = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 8), tipMat);
-          tip.position.set(p.x, p.z + 5.2, p.y);
+          tip.position.set(p.x, p.z + poleH, p.y);
           copyGroup.add(tip);
         }
 
@@ -1129,6 +1153,56 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+
+        {/* 3a. No-Clipping / Clean Blueprint Mode Toggle Card */}
+        <div
+          className={`p-3 rounded-xl border transition-all space-y-2 ${
+            options.noClipping
+              ? 'bg-emerald-950/30 border-emerald-500/45'
+              : 'bg-slate-900/60 border-slate-800'
+          }`}
+        >
+          <label className="flex items-start justify-between gap-2 cursor-pointer">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-emerald-200 flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                {isPt ? 'Sem Clipping (Blueprint Limpa)' : 'No Clipping (Clean Layout)'}
+              </div>
+              <p className="text-[10.5px] text-slate-400 mt-0.5 leading-snug">
+                {isPt
+                  ? 'Corredores dedicados nas bordas, furos de laje nos elevadores, folga real nas máquinas/divisores e 0 sobreposição!'
+                  : 'Dedicated perimeter corridors, lift floor holes, real machine/splitter clearance, and 0 overlaps!'}
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={options.noClipping}
+              onChange={(e) => setOptions((o) => ({ ...o, noClipping: e.target.checked }))}
+              className="mt-0.5 h-4 w-4 accent-emerald-400 cursor-pointer shrink-0"
+            />
+          </label>
+
+          <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-slate-800/70 text-[10.5px] font-mono">
+            {plan.clippingStats.totalOverlaps === 0 ? (
+              <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
+                {isPt ? '✓ 0 Clippings Detectados' : '✓ 0 Clippings Detected'}
+              </span>
+            ) : (
+              <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                {isPt
+                  ? `Modo Compacto: ${plan.clippingStats.totalOverlaps} sobreposições`
+                  : `Compact Mode: ${plan.clippingStats.totalOverlaps} overlaps`}
+              </span>
+            )}
+            {plan.autoExpandedForNoClipping && (
+              <span className="text-[10px] text-sky-300">
+                {isPt
+                  ? `Base ajustada p/ ${plan.widthFoundations}×${plan.lengthFoundations}F`
+                  : `Base auto-sized to ${plan.widthFoundations}×${plan.lengthFoundations}F`}
+              </span>
+            )}
           </div>
         </div>
 

@@ -71,8 +71,60 @@ describe('Satisfactory Blueprint (.sbp/.sbpcfg) Exporter', () => {
     const solved = await solveFactory(config, profile);
     expect(solved.status).toBe('optimal');
 
-    // 1. Vertical 3x3 + Modular Tileable + Output Storage
-    const verticalPlan = planFactoryBlueprint(
+    // 1. Vertical + Modular Tileable + Output Storage + STRICT NO-CLIPPING (0 overlaps!)
+    const verticalCleanPlan = planFactoryBlueprint(
+      solved,
+      profile,
+      config.name,
+      {
+        widthFoundations: 4,
+        lengthFoundations: 4,
+        vertical: true,
+        modularTileable: true,
+        includeOutputStorage: true,
+        includePowerGrid: true,
+        includeWalls: false,
+        includeExtractors: false,
+        noClipping: true,
+      },
+      'pt-BR'
+    );
+
+    expect(verticalCleanPlan.floorCount).toBeGreaterThanOrEqual(2);
+    expect(verticalCleanPlan.stats.lifts).toBeGreaterThan(0);
+    expect(verticalCleanPlan.floorHoles.length).toBeGreaterThan(0);
+    expect(verticalCleanPlan.stats.storages).toBe(1);
+    expect(verticalCleanPlan.stats.machines).toBeGreaterThanOrEqual(4);
+    expect(verticalCleanPlan.maxModularChainCount).toBeGreaterThanOrEqual(2);
+    expect(verticalCleanPlan.ports.some((p) => p.kind === 'pass-in')).toBe(true);
+    expect(verticalCleanPlan.ports.some((p) => p.kind === 'pass-out')).toBe(true);
+    expect(verticalCleanPlan.powerPoles.some((p) => p.isModularEdge)).toBe(true);
+    // Mathematical 3D AABB Zero-Clipping Guarantee!
+    expect(verticalCleanPlan.clippingStats.machineMachineOverlaps).toBe(0);
+    expect(verticalCleanPlan.clippingStats.machineJunctionOverlaps).toBe(0);
+    expect(verticalCleanPlan.clippingStats.machineConduitOverlaps).toBe(0);
+    expect(verticalCleanPlan.clippingStats.machineLiftOverlaps).toBe(0);
+    expect(verticalCleanPlan.clippingStats.liftLiftOverlaps).toBe(0);
+    expect(verticalCleanPlan.clippingStats.roofOverlaps).toBe(0);
+    expect(verticalCleanPlan.clippingStats.totalOverlaps).toBe(0);
+
+    // Binary .sbp + .sbpcfg round-trip verification!
+    const bin = await buildFullFactorySbpBinary(verticalCleanPlan, profile);
+    expect(bin.sbpBytes.byteLength).toBeGreaterThan(200);
+    expect(bin.sbpcfgBytes.byteLength).toBeGreaterThan(20);
+
+    const parsed = Parser.ParseBlueprintFiles(
+      bin.blueprintName,
+      bin.sbpBytes.buffer,
+      bin.sbpcfgBytes.buffer
+    );
+    expect(parsed.objects.length).toBeGreaterThan(verticalCleanPlan.stats.machines);
+    expect(parsed.objects.some((o) => o.typePath.includes('Build_ConveyorLiftMk'))).toBe(true);
+    expect(parsed.objects.some((o) => o.typePath.includes('Build_StorageContainerMk'))).toBe(true);
+    expect(parsed.header.recipeReferences.length).toBeGreaterThanOrEqual(3);
+
+    // 2. Compact 3x3 Mode (noClipping: false) respects tight 3x3 footprint!
+    const compactPlan = planFactoryBlueprint(
       solved,
       profile,
       config.name,
@@ -85,37 +137,15 @@ describe('Satisfactory Blueprint (.sbp/.sbpcfg) Exporter', () => {
         includePowerGrid: true,
         includeWalls: false,
         includeExtractors: false,
+        noClipping: false,
       },
       'pt-BR'
     );
+    expect(compactPlan.widthFoundations).toBe(3);
+    expect(compactPlan.lengthFoundations).toBe(3);
+    expect(compactPlan.floorCount).toBeGreaterThanOrEqual(2);
 
-    expect(verticalPlan.widthFoundations).toBe(3);
-    expect(verticalPlan.lengthFoundations).toBe(3);
-    expect(verticalPlan.floorCount).toBeGreaterThanOrEqual(2);
-    expect(verticalPlan.stats.lifts).toBeGreaterThan(0);
-    expect(verticalPlan.stats.storages).toBe(1);
-    expect(verticalPlan.stats.machines).toBeGreaterThanOrEqual(4);
-    expect(verticalPlan.maxModularChainCount).toBeGreaterThanOrEqual(2);
-    expect(verticalPlan.ports.some((p) => p.kind === 'pass-in')).toBe(true);
-    expect(verticalPlan.ports.some((p) => p.kind === 'pass-out')).toBe(true);
-    expect(verticalPlan.powerPoles.some((p) => p.isModularEdge)).toBe(true);
-
-    // Binary .sbp + .sbpcfg round-trip verification!
-    const bin = await buildFullFactorySbpBinary(verticalPlan, profile);
-    expect(bin.sbpBytes.byteLength).toBeGreaterThan(200);
-    expect(bin.sbpcfgBytes.byteLength).toBeGreaterThan(20);
-
-    const parsed = Parser.ParseBlueprintFiles(
-      bin.blueprintName,
-      bin.sbpBytes.buffer,
-      bin.sbpcfgBytes.buffer
-    );
-    expect(parsed.objects.length).toBeGreaterThan(verticalPlan.stats.machines);
-    expect(parsed.objects.some((o) => o.typePath.includes('Build_ConveyorLiftMk'))).toBe(true);
-    expect(parsed.objects.some((o) => o.typePath.includes('Build_StorageContainerMk'))).toBe(true);
-    expect(parsed.header.recipeReferences.length).toBeGreaterThanOrEqual(3);
-
-    // 2. Flat Single-Floor Mode (vertical: false, modularTileable: false)
+    // 3. Flat Single-Floor Mode (vertical: false, noClipping: true) -> also 0 clippings!
     const flatPlan = planFactoryBlueprint(
       solved,
       profile,
@@ -129,6 +159,7 @@ describe('Satisfactory Blueprint (.sbp/.sbpcfg) Exporter', () => {
         includePowerGrid: true,
         includeWalls: false,
         includeExtractors: false,
+        noClipping: true,
       },
       'pt-BR'
     );
@@ -138,5 +169,6 @@ describe('Satisfactory Blueprint (.sbp/.sbpcfg) Exporter', () => {
     expect(flatPlan.machines.every((m) => m.floorIndex === 0)).toBe(true);
     expect(flatPlan.ports.some((p) => p.kind === 'pass-in')).toBe(false);
     expect(flatPlan.powerPoles.some((p) => p.isModularEdge)).toBe(false);
+    expect(flatPlan.clippingStats.totalOverlaps).toBe(0);
   });
 });
