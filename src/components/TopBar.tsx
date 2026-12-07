@@ -49,7 +49,7 @@ export const TopBar: React.FC = () => {
     { id: 'progression', label: isPt ? 'Meu Progresso' : 'Progression', icon: <Sliders className="w-4 h-4" /> },
     { id: 'guide', label: isPt ? 'Guia por Fase' : 'Phase Guide', icon: <Compass className="w-4 h-4" /> },
     { id: 'footprint', label: isPt ? 'Tamanho, BOM & Blueprints' : 'Size, BOM & Blueprints', icon: <Ruler className="w-4 h-4" /> },
-    { id: 'compare', label: isPt ? 'Comparar A/B' : 'A/B Compare', icon: <GitCompare className="w-4 h-4" /> },
+    { id: 'compare', label: isPt ? 'Otimizar & Comparar' : 'Optimize & Compare', icon: <GitCompare className="w-4 h-4" /> },
   ];
 
   const handleExportProject = () => {

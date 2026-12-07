@@ -77,6 +77,12 @@ export interface ManifoldMachineSlot {
   rowIndex: number;
   colIndex: number;
   clockPercent: number;
+  /** Optional custom tag for heterogeneous extractors (e.g. "Normal · Mk.1", "Impuro · Mk.1") */
+  tag?: string;
+  /** Optional machineId override (e.g. Miner Mk.1 vs Mk.2 in the same resource group) */
+  machineId?: string;
+  powerShards?: number;
+  somersloops?: number;
   x: number;
   y: number;
   width: number;
@@ -136,15 +142,15 @@ export interface ManifoldLayout {
   outputPorts: ManifoldBoundaryPort[];
 }
 
-// Crisp, generous layout constants (in SVG logical pixels) so nothing ever overlaps!
-const HEADER_HEIGHT = 48;
+// Crisp, generous layout constants (in SVG logical pixels) so nothing ever overlaps or truncates!
+const HEADER_HEIGHT = 66;
 const PADDING_X = 28;
 const PADDING_BOTTOM = 26;
 const SPINE_LANE_SPACING = 54;
 const SPINE_TO_ROW_GAP = 108;
-const MACHINE_W = 104;
-const MACHINE_H = 74;
-const MACHINE_GAP_X = 32;
+const MACHINE_W = 124;
+const MACHINE_H = 88;
+const MACHINE_GAP_X = 34;
 const CHANNEL_STEP_Y = 34;
 const ROW_GAP_Y = 38;
 const MAX_READABLE_PER_ROW = 8;
@@ -163,6 +169,35 @@ export function computeOptimalRowPartition(
 
   const maxBelt = getBeltCapacity(profile.maxBeltMk);
   const maxPipe = getPipeCapacity(profile.maxPipeMk);
+
+  // Heterogeneous custom extractor nodes (e.g. [120/m Normal, 60/m Impure, 60/m Impure]):
+  // Pack consecutive machines into rows strictly respecting Belt/Pipe Mk capacity!
+  if (node.machineInstances && node.machineInstances.length === n && node.outputs.length === 1) {
+    const outItem = gameData.items[node.outputs[0].itemId];
+    const isFluid = outItem?.form !== 'solid';
+    const cap =
+      node.outputs[0].itemId === 'Desc_Water_C' && maxPipe === 300
+        ? 240
+        : isFluid
+        ? maxPipe
+        : maxBelt;
+    const rows: number[] = [];
+    let curCount = 0;
+    let curSum = 0;
+    for (const inst of node.machineInstances) {
+      const r = inst.outputRatePerMin ?? 0;
+      if (curCount > 0 && (curSum + r > cap + 1e-4 || curCount >= MAX_READABLE_PER_ROW)) {
+        rows.push(curCount);
+        curCount = 1;
+        curSum = r;
+      } else {
+        curCount++;
+        curSum += r;
+      }
+    }
+    if (curCount > 0) rows.push(curCount);
+    return rows;
+  }
   const maxClock = Math.max(...node.machineClocks, 100);
   const totalClockSum = node.machineClocks.reduce((a, b) => a + b, 0) || n * 100;
 
@@ -238,7 +273,9 @@ export function buildManifoldLayout(
 
   const totalClockSum = node.machineClocks.reduce((a, b) => a + b, 0) || node.machineCount * 100;
 
-  // Precompute per-row flow totals
+  // Precompute per-row flow totals (respecting exact per-instance output rates for heterogeneous custom miners!)
+  const hasExplicitInstRates =
+    Boolean(node.machineInstances && node.machineInstances.length === node.machineCount && node.outputs.length === 1);
   const rowSummaries: ManifoldRowSummary[] = [];
   let cursor = 0;
   for (let rIdx = 0; rIdx < rowsPerGroup.length; rIdx++) {
@@ -247,6 +284,11 @@ export function buildManifoldLayout(
       .slice(cursor, cursor + count)
       .reduce((a, b) => a + b, 0);
     const share = rowClockSum / totalClockSum;
+    const rowExplicitOutSum = hasExplicitInstRates
+      ? node.machineInstances!
+          .slice(cursor, cursor + count)
+          .reduce((s, inst) => s + (inst.outputRatePerMin ?? 0), 0)
+      : null;
     cursor += count;
 
     const rInputs = orderedInputs.map((inp) => {
@@ -262,7 +304,10 @@ export function buildManifoldLayout(
 
     const rOutputs = orderedOutputs.map((out) => {
       const form = gameData.items[out.itemId]?.form ?? 'solid';
-      const rate = Number((out.ratePerMin * share).toFixed(2));
+      const rate =
+        rowExplicitOutSum !== null
+          ? Number(rowExplicitOutSum.toFixed(2))
+          : Number((out.ratePerMin * share).toFixed(2));
       const mk =
         form === 'solid'
           ? getMinRequiredBeltMk(rate, profile.maxBeltMk)
@@ -449,8 +494,8 @@ export function buildManifoldLayout(
       : 78;
 
   const naturalWidth = baseLeftWidth + machinesAreaWidth + baseRightWidth;
-  // Minimum 430px ensures headers (e.g. "2× Mineradora v.2 — Carvão") never clip
-  const totalWidth = Math.max(430, naturalWidth);
+  // Minimum 500px ensures 2-line headers with full machine + recipe names NEVER truncate
+  const totalWidth = Math.max(500, naturalWidth);
   const extraCenterPad = Math.max(0, Math.round((totalWidth - naturalWidth) / 2));
   const leftSpineWidth = needsLeftSpine ? baseLeftWidth : baseLeftWidth + extraCenterPad;
 
@@ -500,7 +545,8 @@ export function buildManifoldLayout(
     // 1. Place machines in this row
     const rowMachineSlots: ManifoldMachineSlot[] = [];
     for (let c = 0; c < count; c++) {
-      const mClock = node.machineClocks[machineIdx] ?? 100;
+      const inst = node.machineInstances?.[machineIdx];
+      const mClock = inst?.clockPercent ?? node.machineClocks[machineIdx] ?? 100;
       const mShare = mClock / totalClockSum;
       const mx = leftSpineWidth + c * (MACHINE_W + MACHINE_GAP_X);
 
@@ -520,14 +566,22 @@ export function buildManifoldLayout(
       const outputPorts = orderedOutputs.map((out, oIdx) => {
         const form = gameData.items[out.itemId]?.form ?? 'solid';
         const px = mx + ((oIdx + 1) / (orderedOutputs.length + 1)) * MACHINE_W;
+        const explicitRate =
+          hasExplicitInstRates && inst?.outputRatePerMin !== undefined
+            ? inst.outputRatePerMin
+            : Number((out.ratePerMin * mShare).toFixed(2));
         return {
           itemId: out.itemId,
           form,
           x: px,
           y: machineTopY + MACHINE_H,
-          ratePerMin: Number((out.ratePerMin * mShare).toFixed(2)),
+          ratePerMin: explicitRate,
         };
       });
+
+      const slotShards =
+        inst?.powerShards ??
+        (mClock <= 100.001 ? 0 : mClock <= 150.001 ? 1 : mClock <= 200.001 ? 2 : 3);
 
       const slot: ManifoldMachineSlot = {
         id: `${node.recipeId}_m_${machineIdx}`,
@@ -535,6 +589,10 @@ export function buildManifoldLayout(
         rowIndex: rIdx,
         colIndex: c,
         clockPercent: mClock,
+        tag: inst?.tag,
+        machineId: inst?.machineId ?? node.machineId,
+        powerShards: slotShards,
+        somersloops: node.somersloopsPerMachine,
         x: mx,
         y: machineTopY,
         width: MACHINE_W,

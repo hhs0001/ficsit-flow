@@ -139,12 +139,24 @@ export interface ProductionTarget {
   powerRecipeId?: string; // e.g., Power_Build_GeneratorCoal_C_Desc_Coal_C
 }
 
+export type NodePurity = 'impure' | 'normal' | 'pure';
+
+export interface CustomResourceNodeGroup {
+  id: string;
+  count: number;
+  purity: NodePurity;
+  minerMk: 1 | 2 | 3;
+  clockPercent: number; // 1..250
+}
+
 export interface ResourceLimit {
   itemId: string;
   maxPerMin: number; // -1 = unlimited (map cap)
+  /** Detailed physical nodes configured by the player (e.g. 2x Impure Mk.1 @ 200% + 1x Normal Mk.1 @ 200%) */
+  customNodes?: CustomResourceNodeGroup[];
   /** Optional node count & purity metadata for UI clarity (e.g. 2x Pure @ 120/m) */
   nodeCount?: number;
-  purity?: 'impure' | 'normal' | 'pure';
+  purity?: NodePurity;
   /** Optional imported surplus from another factory */
   fromFactoryId?: string;
 }
@@ -167,6 +179,16 @@ export interface FactoryConfig {
   builtChecklist: Record<string, boolean>;
 }
 
+export interface SolvedMachineInstance {
+  tag?: string;
+  machineId?: string;
+  clockPercent: number;
+  outputRatePerMin?: number;
+  powerShards: number;
+  purity?: NodePurity;
+  minerMk?: 1 | 2 | 3;
+}
+
 export interface SolvedNode {
   recipeId: string;
   machineId: string;
@@ -174,6 +196,8 @@ export interface SolvedNode {
   machineCount: number;
   /** Clock percentage for each individual machine (length === machineCount) */
   machineClocks: number[];
+  /** Optional per-machine metadata for heterogeneous extractor nodes (e.g. 1x Normal 120/m + 2x Impure 60/m) */
+  machineInstances?: SolvedMachineInstance[];
   somersloopsPerMachine: number;
   totalSomersloops: number;
   powerShardsNeeded: number;

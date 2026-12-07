@@ -13,6 +13,7 @@ import { createProfileForPhase } from '../data/gameData';
 
 export type ActiveTab = 'diagram' | 'progression' | 'guide' | 'footprint' | 'compare';
 export type LayerFilter = 'all' | 'solids' | 'fluids' | 'power';
+export type QuickAddKind = 'target-exact' | 'target-max' | 'power' | 'limit' | 'external';
 
 interface PlannerState {
   locale: Locale;
@@ -27,11 +28,12 @@ interface PlannerState {
   flowDirection: 'RIGHT' | 'DOWN';
   highlightedItemId: string | null;
   quickAddOpen: boolean;
+  quickAddKind: QuickAddKind;
 
   // Actions
   setLocale: (locale: Locale) => void;
   setActiveTab: (tab: ActiveTab) => void;
-  setQuickAddOpen: (open: boolean) => void;
+  setQuickAddOpen: (open: boolean, kind?: QuickAddKind) => void;
   setLayerFilter: (filter: LayerFilter) => void;
   setFlowDirection: (dir: 'RIGHT' | 'DOWN') => void;
   setHighlightedItemId: (itemId: string | null) => void;
@@ -64,6 +66,12 @@ interface PlannerState {
   setObjective: (obj: OptimizeObjective) => void;
   setNodeClockOverride: (recipeId: string, clockPercent: number) => void;
   setNodeSomersloopOverride: (recipeId: string, loops: number) => void;
+  applyOptimizerPatch: (patch: {
+    clockOverrides?: Record<string, number>;
+    somersloopOverrides?: Record<string, number>;
+    autoUnderclock?: boolean;
+  }) => void;
+  resetOptimizerOverrides: () => void;
   toggleBuiltCheck: (key: string) => void;
 
   // Project Import / Export
@@ -169,10 +177,15 @@ export const usePlannerStore = create<PlannerState>()(
       flowDirection: 'RIGHT',
       highlightedItemId: null,
       quickAddOpen: false,
+      quickAddKind: 'target-exact',
 
       setLocale: (locale) => set({ locale }),
       setActiveTab: (activeTab) => set({ activeTab }),
-      setQuickAddOpen: (quickAddOpen) => set({ quickAddOpen }),
+      setQuickAddOpen: (quickAddOpen, kind) =>
+        set((s) => ({
+          quickAddOpen,
+          quickAddKind: kind ?? s.quickAddKind,
+        })),
       setLayerFilter: (layerFilter) => set({ layerFilter }),
       setFlowDirection: (flowDirection) => set({ flowDirection }),
       setHighlightedItemId: (highlightedItemId) => set({ highlightedItemId }),
@@ -350,6 +363,23 @@ export const usePlannerStore = create<PlannerState>()(
         get().updateActiveFactory((f) => ({
           ...f,
           somersloopOverrides: { ...f.somersloopOverrides, [recipeId]: loops },
+        })),
+
+      applyOptimizerPatch: (patch) =>
+        get().updateActiveFactory((f) => ({
+          ...f,
+          ...(patch.clockOverrides !== undefined ? { clockOverrides: patch.clockOverrides } : {}),
+          ...(patch.somersloopOverrides !== undefined
+            ? { somersloopOverrides: patch.somersloopOverrides }
+            : {}),
+          ...(patch.autoUnderclock !== undefined ? { autoUnderclock: patch.autoUnderclock } : {}),
+        })),
+
+      resetOptimizerOverrides: () =>
+        get().updateActiveFactory((f) => ({
+          ...f,
+          clockOverrides: {},
+          somersloopOverrides: {},
         })),
 
       toggleBuiltCheck: (key) =>

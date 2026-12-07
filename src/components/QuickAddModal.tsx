@@ -1,17 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Flame, Gauge, Package, Search, X, Zap } from 'lucide-react';
+import { ArrowDownToLine, Flame, Gauge, Package, Search, X, Zap } from 'lucide-react';
 import { GAME_DATA, t } from '../data/gameData';
-import { usePlannerStore } from '../store/usePlannerStore';
-
-type AddKind = 'target-exact' | 'target-max' | 'power' | 'limit';
+import { computeCustomNodePerNodeRate } from '../engine/solver';
+import { usePlannerStore, type QuickAddKind } from '../store/usePlannerStore';
 
 export const QuickAddModal: React.FC = () => {
-  const { locale, quickAddOpen, setQuickAddOpen, addTarget, setResourceLimit, profile } =
-    usePlannerStore();
+  const {
+    locale,
+    quickAddOpen,
+    quickAddKind,
+    setQuickAddOpen,
+    addTarget,
+    setResourceLimit,
+    addExternalInput,
+    profile,
+  } = usePlannerStore();
   const isPt = locale === 'pt-BR';
 
   const [query, setQuery] = useState('');
-  const [kind, setKind] = useState<AddKind>('target-exact');
+  const [kind, setKind] = useState<QuickAddKind>('target-exact');
   const [amount, setAmount] = useState('60');
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -19,7 +26,7 @@ export const QuickAddModal: React.FC = () => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setQuickAddOpen(!quickAddOpen);
+        setQuickAddOpen(!quickAddOpen, 'target-exact');
       } else if (e.key === 'Escape' && quickAddOpen) {
         setQuickAddOpen(false);
       }
@@ -30,17 +37,27 @@ export const QuickAddModal: React.FC = () => {
 
   useEffect(() => {
     if (quickAddOpen) {
+      setKind(quickAddKind);
       setQuery('');
-      setAmount(kind === 'power' ? '1200' : '60');
+      setAmount(
+        quickAddKind === 'power'
+          ? '1200'
+          : quickAddKind === 'limit'
+          ? '120'
+          : quickAddKind === 'external'
+          ? '60'
+          : '10'
+      );
       setTimeout(() => inputRef.current?.focus(), 20);
     }
-  }, [quickAddOpen]);
+  }, [quickAddOpen, quickAddKind]);
 
   useEffect(() => {
     if (kind === 'power') setAmount('1200');
-    else if (kind === 'limit') setAmount('240');
+    else if (kind === 'limit') setAmount('120');
+    else if (kind === 'external') setAmount('60');
     else if (kind === 'target-max') setAmount('1');
-    else setAmount('60');
+    else setAmount('10');
   }, [kind]);
 
   const results = useMemo(() => {
@@ -70,6 +87,7 @@ export const QuickAddModal: React.FC = () => {
 
     const itemsList = Object.values(GAME_DATA.items).filter((it) => {
       if (kind === 'limit') return it.isResource;
+      if (kind === 'external') return true;
       return !it.isResource || it.form !== 'solid';
     });
 
@@ -99,7 +117,26 @@ export const QuickAddModal: React.FC = () => {
   const handleSelect = (entry: (typeof results)[number]) => {
     const val = Math.max(0.1, Number(amount) || (kind === 'power' ? 1200 : 60));
     if (kind === 'limit') {
-      setResourceLimit({ itemId: entry.itemId, maxPerMin: val });
+      const firstGroup = {
+        id: `ng-${Date.now()}`,
+        count: 1,
+        purity: 'normal' as const,
+        minerMk: profile.maxMinerMk,
+        clockPercent: 100,
+      };
+      const { ratePerNode } = computeCustomNodePerNodeRate(
+        entry.itemId,
+        firstGroup,
+        profile.maxBeltMk,
+        profile.maxPipeMk
+      );
+      setResourceLimit({
+        itemId: entry.itemId,
+        maxPerMin: ratePerNode,
+        customNodes: [firstGroup],
+      });
+    } else if (kind === 'external') {
+      addExternalInput(entry.itemId, val);
     } else if (kind === 'power') {
       addTarget({
         kind: 'power',
@@ -133,10 +170,11 @@ export const QuickAddModal: React.FC = () => {
           <div className="flex items-center gap-1 flex-wrap">
             {(
               [
-                { id: 'target-exact', label: isPt ? 'Meta Fixa (/min)' : 'Fixed Target (/m)', icon: <Package className="w-3.5 h-3.5" /> },
-                { id: 'target-max', label: isPt ? 'Maximizar Produção' : 'Maximize Output', icon: <Flame className="w-3.5 h-3.5" /> },
-                { id: 'power', label: isPt ? 'Usina de Energia (MW)' : 'Power Plant (MW)', icon: <Zap className="w-3.5 h-3.5" /> },
-                { id: 'limit', label: isPt ? 'Limitar Recurso' : 'Limit Resource', icon: <Gauge className="w-3.5 h-3.5" /> },
+                { id: 'target-exact', label: isPt ? 'Saída Fixa' : 'Fixed Output', icon: <Package className="w-3.5 h-3.5" /> },
+                { id: 'target-max', label: isPt ? 'Saída MAX' : 'MAX Output', icon: <Flame className="w-3.5 h-3.5" /> },
+                { id: 'power', label: isPt ? 'Energia (MW)' : 'Power (MW)', icon: <Zap className="w-3.5 h-3.5" /> },
+                { id: 'limit', label: isPt ? 'Nó de Recurso' : 'Resource Node', icon: <Gauge className="w-3.5 h-3.5" /> },
+                { id: 'external', label: isPt ? 'Esteira Pronta' : 'External Belt', icon: <ArrowDownToLine className="w-3.5 h-3.5" /> },
               ] as const
             ).map((m) => (
               <button
@@ -180,7 +218,7 @@ export const QuickAddModal: React.FC = () => {
             }
             className="flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
           />
-          {kind !== 'target-max' && (
+          {kind !== 'target-max' && kind !== 'limit' && (
             <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-700 rounded-md px-2 py-1">
               <input
                 type="number"

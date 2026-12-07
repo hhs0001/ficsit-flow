@@ -1,11 +1,14 @@
 import type {
+  CustomResourceNodeGroup,
   FactoryConfig,
   FluidWarning,
   GameData,
   GameRecipe,
   ProgressionProfile,
+  ResourceLimit,
   SolveResult,
   SolvedEdge,
+  SolvedMachineInstance,
   SolvedNode,
 } from '../types/game';
 import {
@@ -100,6 +103,65 @@ export function shardsForClock(clockPercent: number): number {
   return 3;
 }
 
+/** Exact per-node output rate (items/min or m³/min) for a custom configured extractor node */
+export function computeCustomNodePerNodeRate(
+  itemId: string,
+  group: CustomResourceNodeGroup,
+  maxBeltMk: 1 | 2 | 3 | 4 | 5 | 6,
+  maxPipeMk: 1 | 2,
+  gameData: GameData = GAME_DATA
+): { ratePerNode: number; beltCapped: boolean; rawUncappedRate: number } {
+  const item = gameData.items[itemId];
+  const isFluid = item?.form !== 'solid';
+  const mult = group.purity === 'pure' ? 2 : group.purity === 'impure' ? 0.5 : 1;
+  const clockFactor = Math.max(0.01, Math.min(2.5, group.clockPercent / 100));
+
+  if (itemId === 'Desc_Water_C') {
+    const raw = 120 * clockFactor;
+    const cap = getPipeCapacity(maxPipeMk);
+    return {
+      ratePerNode: Number(Math.min(cap, raw).toFixed(2)),
+      beltCapped: raw > cap + 1e-4,
+      rawUncappedRate: Number(raw.toFixed(2)),
+    };
+  }
+  if (itemId === 'Desc_LiquidOil_C' || isFluid) {
+    const raw = 120 * mult * clockFactor;
+    const cap = getPipeCapacity(maxPipeMk);
+    return {
+      ratePerNode: Number(Math.min(cap, raw).toFixed(2)),
+      beltCapped: raw > cap + 1e-4,
+      rawUncappedRate: Number(raw.toFixed(2)),
+    };
+  }
+
+  const baseNormal = getMinerNormalRate(group.minerMk);
+  const raw = baseNormal * mult * clockFactor;
+  const cap = getBeltCapacity(maxBeltMk);
+  return {
+    ratePerNode: Number(Math.min(cap, raw).toFixed(2)),
+    beltCapped: raw > cap + 1e-4,
+    rawUncappedRate: Number(raw.toFixed(2)),
+  };
+}
+
+/** Computes total capacity (/min) across all custom nodes in a ResourceLimit */
+export function computeResourceLimitTotal(
+  rl: ResourceLimit,
+  maxBeltMk: 1 | 2 | 3 | 4 | 5 | 6,
+  maxPipeMk: 1 | 2,
+  gameData: GameData = GAME_DATA
+): number {
+  if (!rl.customNodes || rl.customNodes.length === 0) return rl.maxPerMin;
+  let total = 0;
+  for (const g of rl.customNodes) {
+    if (g.count <= 0) continue;
+    const { ratePerNode } = computeCustomNodePerNodeRate(rl.itemId, g, maxBeltMk, maxPipeMk, gameData);
+    total += ratePerNode * g.count;
+  }
+  return Number(total.toFixed(2));
+}
+
 /** Format CPLEX LP safe number */
 function fmt(n: number): string {
   if (Math.abs(n) < 1e-9) return '0';
@@ -147,10 +209,14 @@ export async function solveFactory(
 
   const rawItemIds = [...itemIds].filter((id) => gameData.items[id]?.isResource);
 
-  // Resource limit lookup
+  // Resource limit lookup (uses exact sum of customNodes when configured!)
   const limitMap = new Map<string, number>();
   for (const rl of config.resourceLimits) {
-    limitMap.set(rl.itemId, rl.maxPerMin);
+    const effMax =
+      rl.customNodes && rl.customNodes.length > 0
+        ? computeResourceLimitTotal(rl, profile.maxBeltMk, profile.maxPipeMk, gameData)
+        : rl.maxPerMin;
+    limitMap.set(rl.itemId, effMax);
   }
 
   // External inputs map
@@ -474,11 +540,147 @@ export async function solveFactory(
     const it = gameData.items[rr.itemId];
     if (!it) continue;
 
+    const rl = config.resourceLimits.find((l) => l.itemId === rr.itemId);
+    const extNodeId = `EXTNODE:${rr.itemId}`;
+
+    // Custom physical extractor nodes (e.g. 1x Normal Mk.1 @ 200% = 120/m + 2x Impure Mk.1 @ 200% = 60/m each!)
+    if (rl?.customNodes && rl.customNodes.length > 0 && (it.form === 'solid' || rr.itemId === 'Desc_Water_C' || rr.itemId === 'Desc_LiquidOil_C')) {
+      interface ExpandedPhysNode {
+        machineId: string;
+        purity: 'impure' | 'normal' | 'pure';
+        minerMk: 1 | 2 | 3;
+        configuredClock: number;
+        maxRate: number;
+      }
+      const physNodes: ExpandedPhysNode[] = [];
+      for (const g of rl.customNodes) {
+        const { ratePerNode } = computeCustomNodePerNodeRate(
+          rr.itemId,
+          g,
+          profile.maxBeltMk,
+          profile.maxPipeMk,
+          gameData
+        );
+        const mId =
+          rr.itemId === 'Desc_Water_C'
+            ? 'Build_WaterPump_C'
+            : rr.itemId === 'Desc_LiquidOil_C'
+            ? 'Build_OilPump_C'
+            : `Build_MinerMk${g.minerMk}_C`;
+        for (let k = 0; k < Math.max(0, Math.round(g.count)); k++) {
+          physNodes.push({
+            machineId: mId,
+            purity: g.purity,
+            minerMk: g.minerMk,
+            configuredClock: g.clockPercent,
+            maxRate: ratePerNode,
+          });
+        }
+      }
+
+      if (physNodes.length > 0) {
+        // Order highest-yield nodes first (e.g. 120/m Normal first, then 60/m Impure, 60/m Impure)
+        physNodes.sort((a, b) => b.maxRate - a.maxRate);
+        const totalCap = physNodes.reduce((s, p) => s + p.maxRate, 0);
+        const instances: SolvedMachineInstance[] = [];
+
+        if (rr.ratePerMin >= totalCap - 1e-3 || config.autoUnderclock) {
+          const scale = totalCap > 0 ? Math.min(1, rr.ratePerMin / totalCap) : 1;
+          for (const p of physNodes) {
+            const actualClock = Number(Math.max(1, p.configuredClock * scale).toFixed(1));
+            const actualRate = Number((p.maxRate * scale).toFixed(2));
+            const pShards = shardsForClock(actualClock);
+            const purityShort =
+              p.purity === 'pure' ? 'Puro' : p.purity === 'impure' ? 'Impuro' : 'Normal';
+            const tag =
+              rr.itemId === 'Desc_Water_C'
+                ? 'Bomba'
+                : `${purityShort} · Mk.${p.minerMk}`;
+            instances.push({
+              tag,
+              machineId: p.machineId,
+              clockPercent: actualClock,
+              outputRatePerMin: actualRate,
+              powerShards: pShards,
+              purity: p.purity,
+              minerMk: p.minerMk,
+            });
+          }
+        } else {
+          // Greedy fill when autoUnderclock is off
+          let rem = rr.ratePerMin;
+          for (const p of physNodes) {
+            if (rem <= 1e-4) break;
+            const take = Math.min(p.maxRate, rem);
+            const frac = p.maxRate > 0 ? take / p.maxRate : 1;
+            const actualClock = Number(Math.max(1, p.configuredClock * frac).toFixed(1));
+            const pShards = shardsForClock(actualClock);
+            const purityShort =
+              p.purity === 'pure' ? 'Puro' : p.purity === 'impure' ? 'Impuro' : 'Normal';
+            const tag =
+              rr.itemId === 'Desc_Water_C'
+                ? 'Bomba'
+                : `${purityShort} · Mk.${p.minerMk}`;
+            instances.push({
+              tag,
+              machineId: p.machineId,
+              clockPercent: actualClock,
+              outputRatePerMin: Number(take.toFixed(2)),
+              powerShards: pShards,
+              purity: p.purity,
+              minerMk: p.minerMk,
+            });
+            rem = Number((rem - take).toFixed(4));
+          }
+        }
+
+        let extPowerCons = 0;
+        let extShards = 0;
+        for (const inst of instances) {
+          const m = gameData.machines[inst.machineId ?? `Build_MinerMk${profile.maxMinerMk}_C`];
+          extShards += inst.powerShards;
+          if (m) {
+            extPowerCons += calculateSingleMachinePower(
+              m.powerConsumptionMW,
+              m.powerExponent,
+              inst.clockPercent,
+              0,
+              0
+            );
+          }
+        }
+
+        extractorNodeIdByItem.set(rr.itemId, extNodeId);
+        nodes.push({
+          recipeId: extNodeId,
+          machineId: instances[0]?.machineId ?? `Build_MinerMk${profile.maxMinerMk}_C`,
+          exactMachines: instances.length,
+          machineCount: instances.length,
+          machineClocks: instances.map((i) => i.clockPercent),
+          machineInstances: instances,
+          somersloopsPerMachine: 0,
+          totalSomersloops: 0,
+          powerShardsNeeded: extShards,
+          powerConsumptionMW: Number(extPowerCons.toFixed(2)),
+          powerProductionMW: 0,
+          inputs: [],
+          outputs: [{ itemId: rr.itemId, ratePerMin: rr.ratePerMin }],
+          isPowerNode: false,
+          isExtractorNode: true,
+          extractedItemId: rr.itemId,
+        });
+
+        totalPowerConsumptionMW += extPowerCons;
+        totalMachines += instances.length;
+        totalPowerShards += extShards;
+        continue;
+      }
+    }
+
     let extMachineId = `Build_MinerMk${profile.maxMinerMk}_C`;
     let perMachineRate = Math.min(maxBeltCapForExt, minerNormalBase * 2); // Pure node capped by belt Mk
 
-    // Honor explicit purity if user configured a resource limit with purity
-    const rl = config.resourceLimits.find((l) => l.itemId === rr.itemId);
+    // Honor explicit purity if user configured a legacy resource limit with purity
     if (rl?.purity && it.form === 'solid') {
       const mult = rl.purity === 'pure' ? 2 : rl.purity === 'impure' ? 0.5 : 1;
       perMachineRate = Math.min(maxBeltCapForExt, minerNormalBase * mult);
@@ -498,22 +700,28 @@ export async function solveFactory(
     const extMachine = gameData.machines[extMachineId];
     if (!extMachine || perMachineRate <= 0) continue;
 
-    const extNodeId = `EXTNODE:${rr.itemId}`;
+    // Allow manual clock override on extractor blocks too!
+    const maxClock = profile.allowOverclock ? profile.maxClockPercent : 100;
+    const extTargetClock = Math.min(maxClock, Math.max(1, config.clockOverrides[extNodeId] ?? 100));
+    const maxCapForExt = it.form === 'solid' ? maxBeltCapForExt : maxPipeCapForExt;
+    const effectiveRateAtTargetClock = Math.min(maxCapForExt, perMachineRate * (extTargetClock / 100));
+
     extractorNodeIdByItem.set(rr.itemId, extNodeId);
 
-    const exactExt = rr.ratePerMin / perMachineRate;
+    const exactExt = rr.ratePerMin / effectiveRateAtTargetClock;
     const extCount = Math.max(1, Math.ceil(exactExt - 1e-6));
 
     const extClocks: number[] = [];
     if (config.autoUnderclock) {
-      const bal = Number(((exactExt / extCount) * 100).toFixed(2));
-      for (let i = 0; i < extCount; i++) extClocks.push(bal);
+      const bal = Number(((rr.ratePerMin / (extCount * perMachineRate)) * 100).toFixed(2));
+      for (let i = 0; i < extCount; i++) extClocks.push(Math.min(maxClock, bal));
     } else {
-      let rem = exactExt * 100;
+      let remRate = rr.ratePerMin;
       for (let i = 0; i < extCount; i++) {
-        const c = Math.min(100, rem);
+        const take = Math.min(effectiveRateAtTargetClock, remRate);
+        const c = Math.min(maxClock, (take / perMachineRate) * 100);
         extClocks.push(Number(c.toFixed(2)));
-        rem = Math.max(0, rem - c);
+        remRate = Math.max(0, remRate - take);
       }
     }
 

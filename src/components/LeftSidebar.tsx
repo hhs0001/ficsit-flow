@@ -10,23 +10,51 @@ import {
   Plus,
   Sparkles,
   Trash2,
+  Wand2,
   Zap,
 } from 'lucide-react';
-import { GAME_DATA, getBeltCapacity, getMinerNormalRate, getPipeCapacity, t } from '../data/gameData';
-import { translateResourceNodes } from '../engine/solver';
+import {
+  GAME_DATA,
+  getBeltCapacity,
+  getMinerNormalRate,
+  getPipeCapacity,
+  t,
+} from '../data/gameData';
+import {
+  computeCustomNodePerNodeRate,
+  computeResourceLimitTotal,
+  shardsForClock,
+  translateResourceNodes,
+} from '../engine/solver';
 import { usePlannerStore } from '../store/usePlannerStore';
 import { ItemIcon } from './GameIcon';
-import type { OptimizeObjective, SolveResult } from '../types/game';
+import type {
+  CustomResourceNodeGroup,
+  NodePurity,
+  OptimizeObjective,
+  ResourceLimit,
+  SolveResult,
+} from '../types/game';
 
 interface LeftSidebarProps {
   solveResult: SolveResult | undefined;
   solving: boolean;
 }
 
+const QUICK_ORE_PRESETS: { itemId: string; labelPt: string; labelEn: string }[] = [
+  { itemId: 'Desc_OreIron_C', labelPt: 'Ferro', labelEn: 'Iron' },
+  { itemId: 'Desc_Coal_C', labelPt: 'Carvão', labelEn: 'Coal' },
+  { itemId: 'Desc_OreCopper_C', labelPt: 'Cobre', labelEn: 'Copper' },
+  { itemId: 'Desc_Stone_C', labelPt: 'Calcário', labelEn: 'Limestone' },
+  { itemId: 'Desc_Water_C', labelPt: 'Água', labelEn: 'Water' },
+];
+
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }) => {
   const {
     locale,
     profile,
+    setProfile,
+    setActiveTab,
     factories,
     activeFactoryId,
     solveResults,
@@ -68,8 +96,74 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
 
   const builtCount = Object.values(activeFactory.builtChecklist).filter(Boolean).length;
 
+  // Helper: ensure a ResourceLimit has customNodes array when editing node-by-node
+  const getEditableGroups = (rl: ResourceLimit): CustomResourceNodeGroup[] => {
+    if (rl.customNodes && rl.customNodes.length > 0) return rl.customNodes;
+    const purity: NodePurity = rl.purity ?? 'pure';
+    const minerNormal = getMinerNormalRate(profile.maxMinerMk);
+    const beltCap = getBeltCapacity(profile.maxBeltMk);
+    const perNode =
+      rl.itemId === 'Desc_Water_C'
+        ? 120
+        : Math.min(beltCap, minerNormal * (purity === 'pure' ? 2 : purity === 'impure' ? 0.5 : 1));
+    const count = rl.nodeCount ?? Math.max(1, Math.round(rl.maxPerMin / Math.max(1, perNode)));
+    return [
+      {
+        id: `ng-legacy-${rl.itemId}`,
+        count,
+        purity,
+        minerMk: profile.maxMinerMk,
+        clockPercent: 100,
+      },
+    ];
+  };
+
+  const commitNodeGroups = (rl: ResourceLimit, groups: CustomResourceNodeGroup[]) => {
+    if (groups.length === 0) {
+      removeResourceLimit(rl.itemId);
+      return;
+    }
+    const nextLimit: ResourceLimit = {
+      itemId: rl.itemId,
+      customNodes: groups,
+      maxPerMin: computeResourceLimitTotal(
+        { ...rl, customNodes: groups },
+        profile.maxBeltMk,
+        profile.maxPipeMk
+      ),
+    };
+    setResourceLimit(nextLimit);
+  };
+
+  const quickAddResourceNode = (itemId: string) => {
+    const existing = activeFactory.resourceLimits.find((r) => r.itemId === itemId);
+    const newGroup: CustomResourceNodeGroup = {
+      id: `ng-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      count: 1,
+      purity: 'normal',
+      minerMk: profile.maxMinerMk,
+      clockPercent: 100,
+    };
+    if (existing) {
+      const groups = [...getEditableGroups(existing), newGroup];
+      commitNodeGroups(existing, groups);
+    } else {
+      const { ratePerNode } = computeCustomNodePerNodeRate(
+        itemId,
+        newGroup,
+        profile.maxBeltMk,
+        profile.maxPipeMk
+      );
+      setResourceLimit({
+        itemId,
+        maxPerMin: ratePerNode,
+        customNodes: [newGroup],
+      });
+    }
+  };
+
   return (
-    <aside className="w-80 xl:w-88 shrink-0 border-r border-slate-800/90 bg-[#0d131b] flex flex-col overflow-hidden select-none">
+    <aside className="w-84 xl:w-96 shrink-0 border-r border-slate-800/90 bg-[#0d131b] flex flex-col overflow-hidden select-none">
       {/* Factory Name Header */}
       <div className="p-3.5 border-b border-slate-800/80 flex items-center justify-between gap-2">
         {editingName ? (
@@ -98,26 +192,35 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
 
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
-        {/* 1. Targets */}
+        {/* 1. OUTPUTS / PRODUCTION TARGETS */}
         <section>
           <div className="flex items-center justify-between mb-2">
-            <h3 className="text-[11px] font-mono uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+            <h3 className="text-[11px] font-mono uppercase tracking-wider text-slate-300 font-semibold flex items-center gap-1.5">
               <Package className="w-3.5 h-3.5 text-amber-400" />
-              {isPt ? 'Metas de Produção' : 'Production Targets'}
+              {isPt ? 'Saídas (Metas)' : 'Outputs (Targets)'}
             </h3>
-            <button
-              onClick={() => setQuickAddOpen(true)}
-              className="flex items-center gap-1 text-[11px] font-medium text-amber-400 hover:text-amber-300 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              {isPt ? 'Adicionar' : 'Add'}
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => setQuickAddOpen(true, 'target-exact')}
+                className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-[10.5px] font-medium text-amber-300 cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+                {isPt ? 'Item' : 'Item'}
+              </button>
+              <button
+                onClick={() => setQuickAddOpen(true, 'power')}
+                className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-[10.5px] font-medium text-emerald-300 cursor-pointer"
+              >
+                <Zap className="w-3 h-3" />
+                MW
+              </button>
+            </div>
           </div>
 
           {activeFactory.targets.length === 0 ? (
             <button
-              onClick={() => setQuickAddOpen(true)}
-              className="w-full py-5 border border-dashed border-slate-700 hover:border-amber-500/60 rounded-lg text-xs text-slate-400 hover:text-amber-300 transition-colors cursor-pointer"
+              onClick={() => setQuickAddOpen(true, 'target-exact')}
+              className="w-full py-4 border border-dashed border-slate-700 hover:border-amber-500/60 rounded-lg text-xs text-slate-400 hover:text-amber-300 transition-colors cursor-pointer"
             >
               {isPt
                 ? '+ Adicionar produto ou usina (Ctrl+K)'
@@ -141,11 +244,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         {isPower ? (
-                          <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          <Zap className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                         ) : (
                           <ItemIcon itemId={tg.itemId} size={15} className="shrink-0" />
                         )}
-                        <span className="text-xs font-medium text-slate-100 truncate" title={label}>
+                        <span className="text-xs font-semibold text-slate-100 truncate" title={label}>
                           {label}
                         </span>
                       </div>
@@ -166,10 +269,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
                         }
                         title={
                           isPt
-                            ? 'Alternar entre Meta Fixa e Maximizar com os recursos disponíveis'
-                            : 'Toggle Exact Target vs Maximize from available resources'
+                            ? 'Alternar entre Meta Fixa e Maximizar com seus nós de recurso'
+                            : 'Toggle Fixed Target vs Maximize from your resource nodes'
                         }
-                        className={`flex items-center gap-1 px-2 py-1 rounded text-[10px] font-mono border cursor-pointer shrink-0 ${
+                        className={`flex items-center gap-1 px-2 py-1 rounded text-[10px] font-mono font-semibold border cursor-pointer shrink-0 ${
                           tg.mode === 'maximize'
                             ? 'bg-orange-500/20 border-orange-500/50 text-orange-300'
                             : 'bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-600'
@@ -194,7 +297,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
                                 ? `${Math.round(solvedPowerMW)} MW`
                                 : '—'
                               : solvedOut
-                              ? `${solvedOut.ratePerMin.toFixed(1)}/m`
+                              ? `${solvedOut.ratePerMin.toFixed(2)}/m`
                               : '—'}
                           </span>
                         </div>
@@ -225,121 +328,279 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
           )}
         </section>
 
-        {/* 2. Resource Limits (crucial for Maximize mode!) */}
+        {/* 2. FREE-FORM CUSTOM RESOURCE NODES (INPUTS / MINERS) */}
         <section>
-          <div className="flex items-center justify-between mb-2">
-            <h3 className="text-[11px] font-mono uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+          <div className="flex items-center justify-between mb-1.5">
+            <h3 className="text-[11px] font-mono uppercase tracking-wider text-slate-300 font-semibold flex items-center gap-1.5">
               <Gauge className="w-3.5 h-3.5 text-sky-400" />
-              {isPt ? 'Limites de Recursos' : 'Resource Limits'}
+              {isPt ? 'Entradas (Meus Nós / Mineradores)' : 'Inputs (My Resource Nodes)'}
             </h3>
             <button
-              onClick={() => setQuickAddOpen(true)}
-              className="text-[11px] text-sky-400 hover:text-sky-300 cursor-pointer"
+              onClick={() => setQuickAddOpen(true, 'limit')}
+              className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-[10.5px] font-medium text-sky-300 cursor-pointer"
             >
-              + {isPt ? 'Limitar' : 'Cap'}
+              <Plus className="w-3 h-3" />
+              {isPt ? 'Outro' : 'Other'}
             </button>
           </div>
 
+          {/* 1-click quick ore pills so adding Ferro / Carvão / Cobre takes 1 click */}
+          <div className="flex flex-wrap gap-1 mb-2">
+            {QUICK_ORE_PRESETS.map((ore) => {
+              const has = activeFactory.resourceLimits.some((r) => r.itemId === ore.itemId);
+              return (
+                <button
+                  key={ore.itemId}
+                  onClick={() => quickAddResourceNode(ore.itemId)}
+                  title={
+                    isPt
+                      ? `Adicionar nó de ${ore.labelPt}`
+                      : `Add ${ore.labelEn} node`
+                  }
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono border cursor-pointer transition-colors ${
+                    has
+                      ? 'bg-sky-950/50 border-sky-500/40 text-sky-200 hover:bg-sky-900/50'
+                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-sky-200 hover:border-sky-500/40'
+                  }`}
+                >
+                  + {isPt ? ore.labelPt : ore.labelEn}
+                </button>
+              );
+            })}
+          </div>
+
           {activeFactory.resourceLimits.length === 0 ? (
-            <p className="text-[11px] text-slate-500 leading-relaxed">
+            <p className="text-[11px] text-slate-500 leading-relaxed bg-slate-900/40 border border-slate-800/60 rounded-lg p-2.5">
               {isPt
-                ? 'Sem limite manual (usa até o máximo do mapa). Adicione limites para usar o modo MAX.'
-                : 'Unlimited raw nodes. Add resource caps here to drive MAX production mode.'}
+                ? 'Sem limite manual (calcula automaticamente o necessário). Clique em + Ferro, + Carvão etc. acima para montar exatamente os nós que você tem (ex: 2× Impuro + 1× Normal com Overclock).'
+                : 'Unlimited raw nodes. Click + Iron, + Coal above to configure your exact physical nodes (mix Impure/Normal/Pure, Miner Mk.1-3 & Shards).'}
             </p>
           ) : (
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               {activeFactory.resourceLimits.map((rl) => {
                 const it = GAME_DATA.items[rl.itemId];
                 const isSolid = it?.form === 'solid';
-                const minerNormal = getMinerNormalRate(profile.maxMinerMk);
-                const beltCap = getBeltCapacity(profile.maxBeltMk);
-                const purity = rl.purity ?? 'pure';
-                const perNode = Math.min(
-                  beltCap,
-                  minerNormal * (purity === 'pure' ? 2 : purity === 'impure' ? 0.5 : 1)
+                const isWater = rl.itemId === 'Desc_Water_C';
+                const isManualRate = !rl.customNodes || rl.customNodes.length === 0;
+                const groups = getEditableGroups(rl);
+                const effTotal = computeResourceLimitTotal(rl, profile.maxBeltMk, profile.maxPipeMk);
+                const totalNodes = groups.reduce((s, g) => s + g.count, 0);
+                const totalShards = groups.reduce(
+                  (s, g) => s + g.count * shardsForClock(g.clockPercent),
+                  0
                 );
-                const nodesEst = rl.nodeCount ?? Math.max(1, Math.round(rl.maxPerMin / Math.max(1, perNode)));
 
                 return (
                   <div
                     key={rl.itemId}
-                    className="p-2 rounded bg-slate-900 border border-slate-800 text-xs space-y-1.5"
+                    onMouseEnter={() => setHighlightedItemId(rl.itemId)}
+                    onMouseLeave={() => setHighlightedItemId(null)}
+                    className="p-2.5 rounded-lg bg-slate-900/95 border border-slate-800 hover:border-sky-500/40 text-xs space-y-2"
                   >
+                    {/* Resource header */}
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-200 truncate flex items-center gap-1.5 font-medium">
-                        <ItemIcon itemId={rl.itemId} size={13} className="shrink-0" />
+                      <span className="text-slate-100 truncate flex items-center gap-1.5 font-semibold">
+                        <ItemIcon itemId={rl.itemId} size={14} className="shrink-0" />
                         {t(it?.name, locale)}
                       </span>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <input
-                          type="number"
-                          min={0}
-                          step={30}
-                          value={rl.maxPerMin}
-                          onChange={(e) =>
-                            setResourceLimit({
-                              ...rl,
-                              nodeCount: undefined,
-                              maxPerMin: Math.max(0, Number(e.target.value) || 0),
-                            })
-                          }
-                          className="w-16 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-right font-mono text-xs text-sky-300 focus:outline-none"
-                        />
-                        <span className="text-[10px] font-mono text-slate-500">/m</span>
+                      <div className="flex items-center gap-1.5 shrink-0 font-mono">
+                        <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-[11px] font-bold text-sky-300">
+                          {effTotal}
+                          {isSolid ? '/m' : ' m³/m'}
+                        </span>
                         <button
                           onClick={() => removeResourceLimit(rl.itemId)}
+                          title={isPt ? 'Remover limite' : 'Remove limit'}
                           className="text-slate-500 hover:text-rose-400 cursor-pointer"
                         >
-                          <Trash2 className="w-3 h-3" />
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </div>
 
-                    {isSolid && (
-                      <div className="flex items-center justify-between gap-1 text-[10px] font-mono">
-                        <div className="flex items-center gap-1">
-                          {[1, 2, 3, 4].map((cnt) => (
-                            <button
-                              key={cnt}
-                              onClick={() =>
-                                setResourceLimit({
-                                  ...rl,
-                                  nodeCount: cnt,
-                                  purity,
-                                  maxPerMin: cnt * perNode,
-                                })
-                              }
-                              className={`px-1.5 py-0.5 rounded cursor-pointer ${
-                                nodesEst === cnt
-                                  ? 'bg-sky-500/25 text-sky-200 border border-sky-500/40'
-                                  : 'bg-slate-950 text-slate-400 border border-slate-800 hover:text-slate-200'
-                              }`}
-                            >
-                              {cnt}×
-                            </button>
-                          ))}
-                        </div>
-                        <select
-                          value={purity}
-                          onChange={(e) => {
-                            const nextP = e.target.value as 'impure' | 'normal' | 'pure';
-                            const nextPerNode = Math.min(
-                              beltCap,
-                              minerNormal * (nextP === 'pure' ? 2 : nextP === 'impure' ? 0.5 : 1)
+                    {/* Node-by-Node Builder (supports mixing Impure + Normal + Pure, Mk.1/2/3 & 0-3 Shards!) */}
+                    {!isManualRate ? (
+                      <div className="space-y-1.5">
+                        {groups.map((g) => {
+                          const { ratePerNode, beltCapped } = computeCustomNodePerNodeRate(
+                            rl.itemId,
+                            g,
+                            profile.maxBeltMk,
+                            profile.maxPipeMk
+                          );
+                          const updateGroup = (patch: Partial<CustomResourceNodeGroup>) => {
+                            commitNodeGroups(
+                              rl,
+                              groups.map((item) => (item.id === g.id ? { ...item, ...patch } : item))
                             );
-                            setResourceLimit({
-                              ...rl,
-                              purity: nextP,
-                              nodeCount: nodesEst,
-                              maxPerMin: nodesEst * nextPerNode,
-                            });
-                          }}
-                          className="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-amber-300 cursor-pointer focus:outline-none"
-                        >
-                          <option value="pure">{isPt ? 'Puro' : 'Pure'} ({Math.min(beltCap, minerNormal * 2)}/m)</option>
-                          <option value="normal">Normal ({Math.min(beltCap, minerNormal)}/m)</option>
-                          <option value="impure">{isPt ? 'Impuro' : 'Impure'} ({Math.min(beltCap, minerNormal * 0.5)}/m)</option>
-                        </select>
+                          };
+                          return (
+                            <div
+                              key={g.id}
+                              className="p-1.5 rounded-md bg-slate-950/90 border border-slate-800/90 space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-1 font-mono text-[10px]">
+                                {/* Count stepper */}
+                                <div className="flex items-center rounded border border-slate-700 overflow-hidden bg-slate-900">
+                                  <button
+                                    onClick={() =>
+                                      g.count > 1
+                                        ? updateGroup({ count: g.count - 1 })
+                                        : commitNodeGroups(
+                                            rl,
+                                            groups.filter((item) => item.id !== g.id)
+                                          )
+                                    }
+                                    className="px-1.5 py-0.5 text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                                  >
+                                    −
+                                  </button>
+                                  <span className="px-1.5 text-slate-100 font-bold">{g.count}×</span>
+                                  <button
+                                    onClick={() => updateGroup({ count: g.count + 1 })}
+                                    className="px-1.5 py-0.5 text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                                  >
+                                    +
+                                  </button>
+                                </div>
+
+                                {/* Purity selector (hidden for Water) */}
+                                {!isWater && (
+                                  <select
+                                    value={g.purity}
+                                    onChange={(e) =>
+                                      updateGroup({ purity: e.target.value as NodePurity })
+                                    }
+                                    className="bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-[10px] text-amber-300 cursor-pointer focus:outline-none"
+                                  >
+                                    <option value="impure">{isPt ? 'Impuro' : 'Impure'}</option>
+                                    <option value="normal">Normal</option>
+                                    <option value="pure">{isPt ? 'Puro' : 'Pure'}</option>
+                                  </select>
+                                )}
+
+                                {/* Miner Mk selector (for solid ores) */}
+                                {isSolid && (
+                                  <select
+                                    value={g.minerMk}
+                                    onChange={(e) =>
+                                      updateGroup({
+                                        minerMk: Number(e.target.value) as 1 | 2 | 3,
+                                      })
+                                    }
+                                    className="bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-[10px] text-sky-300 cursor-pointer focus:outline-none"
+                                  >
+                                    <option value={1}>Mk.1</option>
+                                    <option value={2}>Mk.2</option>
+                                    <option value={3}>Mk.3</option>
+                                  </select>
+                                )}
+
+                                {/* Overclock / Power Shards selector */}
+                                <select
+                                  value={g.clockPercent}
+                                  onChange={(e) =>
+                                    updateGroup({ clockPercent: Number(e.target.value) })
+                                  }
+                                  title={isPt ? 'Overclock / Power Shards neste nó' : 'Overclock / Power Shards'}
+                                  className="bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-[10px] text-cyan-300 cursor-pointer focus:outline-none"
+                                >
+                                  <option value={50}>50%</option>
+                                  <option value={100}>100%</option>
+                                  <option value={150}>150% ⚡1</option>
+                                  <option value={200}>200% ⚡2</option>
+                                  <option value={250}>250% ⚡3</option>
+                                </select>
+                              </div>
+
+                              {/* Live per-node output line */}
+                              <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 px-0.5">
+                                <span className="flex items-center gap-1">
+                                  <span className="text-emerald-400 font-semibold">
+                                    {g.count > 1
+                                      ? `${g.count}× ${ratePerNode}${isSolid ? '/m' : ' m³/m'}`
+                                      : `${ratePerNode}${isSolid ? '/m' : ' m³/m'}`}
+                                  </span>
+                                  {beltCapped && (
+                                    <span
+                                      title={
+                                        isPt
+                                          ? `Limitado pela Esteira Mk.${profile.maxBeltMk} (${getBeltCapacity(profile.maxBeltMk)}/m)`
+                                          : `Capped by Belt Mk.${profile.maxBeltMk}`
+                                      }
+                                      className="text-amber-400"
+                                    >
+                                      (cap Mk.{isSolid ? profile.maxBeltMk : profile.maxPipeMk})
+                                    </span>
+                                  )}
+                                </span>
+                                {groups.length > 1 && (
+                                  <button
+                                    onClick={() =>
+                                      commitNodeGroups(
+                                        rl,
+                                        groups.filter((item) => item.id !== g.id)
+                                      )
+                                    }
+                                    className="text-slate-500 hover:text-rose-400 cursor-pointer"
+                                  >
+                                    {isPt ? 'remover' : 'remove'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        <div className="flex items-center justify-between pt-0.5 text-[10px] font-mono">
+                          <button
+                            onClick={() =>
+                              commitNodeGroups(rl, [
+                                ...groups,
+                                {
+                                  id: `ng-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                                  count: 1,
+                                  purity: 'impure',
+                                  minerMk: groups[groups.length - 1]?.minerMk ?? profile.maxMinerMk,
+                                  clockPercent: groups[groups.length - 1]?.clockPercent ?? 100,
+                                },
+                              ])
+                            }
+                            className="text-sky-400 hover:text-sky-300 flex items-center gap-0.5 cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                            {isPt ? 'Outro nó (misturar pureza/OC)' : 'Add node group'}
+                          </button>
+                          <span className="text-slate-500">
+                            {totalNodes} {isPt ? 'nó(s)' : 'node(s)'}
+                            {totalShards > 0 ? ` · ⚡${totalShards}` : ''}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      /* Legacy/Manual rate mode with 1-click upgrade to Node Builder */
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="number"
+                            min={0}
+                            step={30}
+                            value={rl.maxPerMin}
+                            onChange={(e) =>
+                              setResourceLimit({
+                                ...rl,
+                                maxPerMin: Math.max(0, Number(e.target.value) || 0),
+                              })
+                            }
+                            className="flex-1 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-right font-mono text-xs text-sky-300 focus:outline-none"
+                          />
+                          <button
+                            onClick={() => commitNodeGroups(rl, getEditableGroups(rl))}
+                            className="px-2 py-1 rounded bg-sky-500/15 border border-sky-500/40 text-[10px] font-mono text-sky-300 hover:bg-sky-500/25 cursor-pointer shrink-0"
+                          >
+                            {isPt ? 'Configurar nós' : 'Configure nodes'}
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -349,63 +610,87 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
           )}
         </section>
 
-        {/* 3. Cross-Factory Imports */}
-        {(activeFactory.externalInputs.length > 0 || crossFactorySupplies.length > 0) && (
-          <section>
-            <h3 className="text-[11px] font-mono uppercase tracking-wider text-slate-400 flex items-center gap-1.5 mb-2">
+        {/* 3. EXTERNAL BELTS / CROSS-FACTORY IMPORTS */}
+        <section>
+          <div className="flex items-center justify-between mb-1.5">
+            <h3 className="text-[11px] font-mono uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
               <ArrowDownToLine className="w-3.5 h-3.5 text-emerald-400" />
-              {isPt ? 'Importar de Outra Fábrica' : 'Cross-Factory Imports'}
+              {isPt ? 'Esteiras Prontas / Importadas' : 'External Belt Inputs'}
             </h3>
+            <button
+              onClick={() => setQuickAddOpen(true, 'external')}
+              className="text-[10.5px] font-medium text-emerald-400 hover:text-emerald-300 flex items-center gap-0.5 cursor-pointer"
+            >
+              <Plus className="w-3 h-3" />
+              {isPt ? 'Esteira' : 'Belt'}
+            </button>
+          </div>
 
-            {activeFactory.externalInputs.length > 0 && (
-              <div className="space-y-1.5 mb-2">
-                {activeFactory.externalInputs.map((ext) => {
-                  const it = GAME_DATA.items[ext.itemId];
-                  return (
-                    <div
-                      key={ext.itemId}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-emerald-950/30 border border-emerald-500/30 text-xs"
-                    >
-                      <span className="text-emerald-200 truncate">{t(it?.name, locale)}</span>
-                      <div className="flex items-center gap-1.5 font-mono text-emerald-300">
-                        <span>{ext.ratePerMin}/m</span>
-                        <button
-                          onClick={() => removeExternalInput(ext.itemId)}
-                          className="text-slate-400 hover:text-rose-400 cursor-pointer"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
+          {activeFactory.externalInputs.length > 0 && (
+            <div className="space-y-1.5 mb-2">
+              {activeFactory.externalInputs.map((ext) => {
+                const it = GAME_DATA.items[ext.itemId];
+                return (
+                  <div
+                    key={ext.itemId}
+                    className="flex items-center justify-between gap-2 px-2 py-1.5 rounded bg-emerald-950/30 border border-emerald-500/30 text-xs"
+                  >
+                    <span className="text-emerald-200 truncate flex items-center gap-1.5">
+                      <ItemIcon itemId={ext.itemId} size={13} className="shrink-0" />
+                      {t(it?.name, locale)}
+                    </span>
+                    <div className="flex items-center gap-1 font-mono text-emerald-300 shrink-0">
+                      <input
+                        type="number"
+                        min={0.1}
+                        step="any"
+                        value={ext.ratePerMin}
+                        onChange={(e) =>
+                          addExternalInput(
+                            ext.itemId,
+                            Math.max(0.1, Number(e.target.value) || 0.1),
+                            ext.sourceFactoryId
+                          )
+                        }
+                        className="w-14 bg-slate-950/80 border border-emerald-500/40 rounded px-1 py-0.5 text-right text-[11px] text-emerald-300 focus:outline-none"
+                      />
+                      <span className="text-[10px]">/m</span>
+                      <button
+                        onClick={() => removeExternalInput(ext.itemId)}
+                        className="text-slate-400 hover:text-rose-400 cursor-pointer ml-0.5"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
                     </div>
-                  );
-                })}
-              </div>
-            )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
-            {crossFactorySupplies.length > 0 && (
-              <div className="flex flex-wrap gap-1">
-                {crossFactorySupplies.slice(0, 6).map((sup) => {
-                  const it = GAME_DATA.items[sup.itemId];
-                  const already = activeFactory.externalInputs.some((e) => e.itemId === sup.itemId);
-                  if (already) return null;
-                  return (
-                    <button
-                      key={`${sup.factoryId}-${sup.itemId}`}
-                      onClick={() => addExternalInput(sup.itemId, sup.ratePerMin, sup.factoryId)}
-                      title={`${sup.factoryName}`}
-                      className="text-[10px] font-mono px-2 py-1 rounded bg-slate-900 border border-slate-800 hover:border-emerald-500/50 text-slate-300 hover:text-emerald-300 cursor-pointer"
-                    >
-                      + {t(it?.name, locale)} ({sup.ratePerMin}/m)
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        )}
+          {crossFactorySupplies.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {crossFactorySupplies.slice(0, 5).map((sup) => {
+                const it = GAME_DATA.items[sup.itemId];
+                const already = activeFactory.externalInputs.some((e) => e.itemId === sup.itemId);
+                if (already) return null;
+                return (
+                  <button
+                    key={`${sup.factoryId}-${sup.itemId}`}
+                    onClick={() => addExternalInput(sup.itemId, sup.ratePerMin, sup.factoryId)}
+                    title={sup.factoryName}
+                    className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 hover:border-emerald-500/50 text-slate-400 hover:text-emerald-300 cursor-pointer"
+                  >
+                    + {t(it?.name, locale)} ({sup.ratePerMin}/m)
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
 
-        {/* 4. Solver Options */}
-        <section className="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800/80 space-y-2.5">
+        {/* 4. OPTIMIZATION, OVERCLOCK & SOMERSLOOPS */}
+        <section className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 space-y-2.5">
           <div>
             <label className="block text-[10px] font-mono uppercase tracking-wider text-slate-400 mb-1.5">
               {isPt ? 'Objetivo da Otimização' : 'Optimization Objective'}
@@ -433,6 +718,32 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
             </div>
           </div>
 
+          {/* Instant toggles for Overclock (Power Shards) and Somersloops */}
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              onClick={() => setProfile({ allowOverclock: !profile.allowOverclock })}
+              className={`px-2 py-1.5 rounded-md text-[10.5px] font-mono font-semibold border flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                profile.allowOverclock
+                  ? 'bg-sky-500/20 border-sky-500/50 text-sky-200'
+                  : 'bg-slate-950 border-slate-800 text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              <span>⚡</span>
+              <span>Overclock</span>
+            </button>
+            <button
+              onClick={() => setProfile({ allowSomersloops: !profile.allowSomersloops })}
+              className={`px-2 py-1.5 rounded-md text-[10.5px] font-mono font-semibold border flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                profile.allowSomersloops
+                  ? 'bg-purple-500/20 border-purple-500/50 text-purple-200'
+                  : 'bg-slate-950 border-slate-800 text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              <span>🌀</span>
+              <span>Somersloops</span>
+            </button>
+          </div>
+
           <label className="flex items-center justify-between gap-2 text-xs text-slate-300 cursor-pointer">
             <span>{isPt ? 'Auto-Underclock equilibrado' : 'Balanced Auto-Underclock'}</span>
             <input
@@ -444,9 +755,17 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
               className="accent-amber-500 w-3.5 h-3.5"
             />
           </label>
+
+          <button
+            onClick={() => setActiveTab('compare')}
+            className="w-full py-1.5 px-2.5 rounded-md bg-gradient-to-r from-purple-600/25 via-sky-600/25 to-amber-600/25 hover:from-purple-600/40 hover:to-amber-600/40 border border-purple-500/40 text-[11px] font-semibold text-purple-100 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <Wand2 className="w-3.5 h-3.5 text-purple-300" />
+            {isPt ? 'Otimizador de Shards, Loops & Alternativas' : 'Optimize Shards, Loops & Alternates'}
+          </button>
         </section>
 
-        {/* 5. Live Telemetry & Resource Node Translator */}
+        {/* 5. LIVE TELEMETRY & RESOURCE NODE TRANSLATOR */}
         {solveResult && solveResult.status === 'optimal' && (
           <section className="space-y-3">
             <div className="grid grid-cols-2 gap-2">
@@ -480,12 +799,17 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
                 <div className="text-sm font-mono font-bold text-slate-100 mt-0.5 flex items-center gap-1.5">
                   <Cpu className="w-3.5 h-3.5 text-amber-400" />
                   {solveResult.totalMachines}
-                  {solveResult.totalPowerShards > 0 && (
-                    <span className="text-[10px] text-sky-400">
-                      ({solveResult.totalPowerShards} Shards)
-                    </span>
-                  )}
                 </div>
+                {(solveResult.totalPowerShards > 0 || solveResult.totalSomersloops > 0) && (
+                  <div className="flex items-center gap-2 mt-0.5 text-[10px] font-mono">
+                    {solveResult.totalPowerShards > 0 && (
+                      <span className="text-sky-300">⚡{solveResult.totalPowerShards}</span>
+                    )}
+                    {solveResult.totalSomersloops > 0 && (
+                      <span className="text-purple-300">🌀{solveResult.totalSomersloops}</span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -504,9 +828,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
             {solveResult.rawResources.length > 0 && (
               <div>
                 <h4 className="text-[10px] font-mono uppercase tracking-wider text-slate-400 mb-1.5">
-                  {isPt
-                    ? `Recursos Brutos (Miner Mk.${profile.maxMinerMk})`
-                    : `Raw Resources (Miner Mk.${profile.maxMinerMk})`}
+                  {isPt ? 'Consumo de Recursos Brutos' : 'Raw Resources Used'}
                 </h4>
                 <div className="space-y-1.5">
                   {solveResult.rawResources.map((rr) => {
@@ -516,6 +838,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
                       ? getPipeCapacity(profile.maxPipeMk)
                       : getBeltCapacity(profile.maxBeltMk);
                     const lines = Math.ceil(rr.ratePerMin / cap - 1e-6);
+                    const customLim = activeFactory.resourceLimits.find(
+                      (r) => r.itemId === rr.itemId && r.customNodes && r.customNodes.length > 0
+                    );
                     const nodeOpts = translateResourceNodes(
                       rr.itemId,
                       rr.ratePerMin,
@@ -544,8 +869,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
                           <span>
                             {lines}× {isFluid ? `Pipe Mk.${profile.maxPipeMk}` : `Belt Mk.${profile.maxBeltMk}`}
                           </span>
-                          {nodeOpts[0] && (
-                            <span className="text-sky-300/90 truncate ml-2">{nodeOpts[0].label}</span>
+                          {customLim ? (
+                            <span className="text-emerald-300/90 truncate ml-2">
+                              {isPt ? 'Usando seus nós' : 'Using custom nodes'}
+                            </span>
+                          ) : (
+                            nodeOpts[0] && (
+                              <span className="text-sky-300/90 truncate ml-2">{nodeOpts[0].label}</span>
+                            )
                           )}
                         </div>
                       </div>
@@ -593,7 +924,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
             </div>
             <p className="text-[11px] text-rose-200/80 leading-relaxed">
               {isPt
-                ? 'Verifique se o Tier/Fase do seu perfil já liberou as máquinas/receitas para este item ou se algum recurso está limitado em 0.'
+                ? 'Verifique se o Tier/Fase do seu perfil já liberou as máquinas/receitas para este item ou se algum recurso está limitado abaixo do necessário.'
                 : solveResult.errorMessage}
             </p>
           </div>

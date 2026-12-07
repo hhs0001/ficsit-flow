@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createProfileForPhase } from '../data/gameData';
-import { solveFactory, translateResourceNodes } from './solver';
+import { computeResourceLimitTotal, solveFactory, translateResourceNodes } from './solver';
+import { optimizePowerShards, optimizeSomersloops } from './optimizer';
+import { buildManifoldLayout, computeOptimalRowPartition } from './manifoldLayout';
 import type { FactoryConfig } from '../types/game';
 
 function baseConfig(partial: Partial<FactoryConfig> = {}): FactoryConfig {
@@ -158,5 +160,63 @@ describe('HiGHS Production Solver', () => {
     // Miner Mk.2 Pure @ 100% = 240/m -> 2x Pure nodes
     expect(opts[0].purity).toBe('pure');
     expect(opts[0].nodeCount).toBe(2);
+  });
+
+  it('models mixed custom resource nodes (2x Impure Mk.1 @ 200% + 1x Normal Mk.1 @ 200% = 240/m) in MAX Modular Frame', async () => {
+    const profile = { ...createProfileForPhase(2), maxBeltMk: 2 as const, maxPipeMk: 1 as const, maxMinerMk: 1 as const };
+    const limit = {
+      itemId: 'Desc_OreIron_C',
+      maxPerMin: 240,
+      customNodes: [
+        { id: 'g1', count: 2, purity: 'impure' as const, minerMk: 1 as const, clockPercent: 200 },
+        { id: 'g2', count: 1, purity: 'normal' as const, minerMk: 1 as const, clockPercent: 200 },
+      ],
+    };
+    expect(computeResourceLimitTotal(limit, profile.maxBeltMk, profile.maxPipeMk)).toBe(240);
+
+    const cfg = baseConfig({
+      targets: [
+        { id: 't1', kind: 'item', itemId: 'Desc_ModularFrame_C', mode: 'maximize', ratePerMin: 1 },
+      ],
+      resourceLimits: [limit],
+    });
+
+    const res = await solveFactory(cfg, profile);
+    expect(res.status).toBe('optimal');
+    // 240 Iron Ore -> 10 Modular Frames/min!
+    const mfOut = res.finalOutputs.find((o) => o.itemId === 'Desc_ModularFrame_C');
+    expect(mfOut?.ratePerMin).toBeCloseTo(10, 1);
+
+    const ironExt = res.nodes.find((n) => n.recipeId === 'EXTNODE:Desc_OreIron_C')!;
+    expect(ironExt.machineCount).toBe(3);
+    expect(ironExt.powerShardsNeeded).toBe(6); // 3 miners x 2 shards each
+    expect(ironExt.machineInstances?.map((i) => i.outputRatePerMin)).toEqual([120, 60, 60]);
+
+    // Capacity-aware packing for Belt Mk.2 (120/m): Row 1 = [120/m], Row 2 = [60/m + 60/m = 120/m]!
+    expect(computeOptimalRowPartition(ironExt, profile)).toEqual([1, 2]);
+    const layout = buildManifoldLayout(ironExt, profile);
+    expect(layout.outputPorts).toHaveLength(2);
+    expect(layout.outputPorts.map((p) => p.ratePerMin)).toEqual([120, 120]);
+  });
+
+  it('optimizes Somersloops and Power Shards automatically via LP solver', async () => {
+    const profile = { ...createProfileForPhase(2), maxBeltMk: 2 as const, maxPipeMk: 1 as const };
+    const cfg = baseConfig({
+      targets: [
+        { id: 't1', kind: 'item', itemId: 'Desc_ModularFrame_C', mode: 'exact', ratePerMin: 2.5 },
+      ],
+    });
+
+    const sloopOpt = await optimizeSomersloops(cfg, profile, 4);
+    expect(sloopOpt).not.toBeNull();
+    expect(sloopOpt!.totalLoopsUsed).toBeGreaterThan(0);
+    expect(sloopOpt!.totalLoopsUsed).toBeLessThanOrEqual(4);
+    expect(sloopOpt!.oreSavedPct).toBeGreaterThan(25);
+
+    const shardOpt = await optimizePowerShards(cfg, profile, 4);
+    expect(shardOpt).not.toBeNull();
+    expect(shardOpt!.machinesSaved).toBeGreaterThan(0);
+    expect(shardOpt!.totalShardsUsed).toBeLessThanOrEqual(4);
+    expect(shardOpt!.optimized.totalMachines).toBeLessThan(shardOpt!.baseline.totalMachines);
   });
 });

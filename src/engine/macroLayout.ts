@@ -28,10 +28,10 @@ export interface MacroGraphLayout {
 
 const elk = new ELK();
 
-const COMPACT_NODE_W = 260;
-const COMPACT_NODE_H = 114;
-const TERMINAL_NODE_W = 196;
-const TERMINAL_NODE_H = 68;
+const COMPACT_NODE_W = 296;
+const COMPACT_NODE_H = 128;
+const TERMINAL_NODE_W = 208;
+const TERMINAL_NODE_H = 72;
 
 /**
  * Computes a clean orthogonal layered layout (left -> right or top -> bottom)

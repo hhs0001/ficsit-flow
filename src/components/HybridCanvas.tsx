@@ -26,7 +26,7 @@ import { calculateFactoryFootprintAndBom } from '../engine/footprint';
 import { generateBuildGuideSteps } from '../engine/buildGuide';
 import { usePlannerStore, type LayerFilter } from '../store/usePlannerStore';
 import type { SolveResult, SolvedNode } from '../types/game';
-import { ItemGlyph, MachineGlyph } from './GameIcon';
+import { ItemGlyph, ItemIcon, MachineGlyph } from './GameIcon';
 import { BlueprintPreviewModal } from './BlueprintPreviewModal';
 import { GuidedBuildDrawer } from './GuidedBuildDrawer';
 
@@ -92,6 +92,89 @@ function getItemBaseOffset(itemId: string | undefined, isFluid: boolean): number
   let h = 0;
   for (let i = 0; i < itemId.length; i++) h = (h * 31 + itemId.charCodeAt(i)) >>> 0;
   return h % SOLID_LANE_PALETTE.length;
+}
+
+function getMachineVisualMeta(
+  machineId: string,
+  isPt: boolean
+): { accent: string; bg: string; shortName: string } {
+  if (machineId.includes('MinerMk1'))
+    return { accent: '#38bdf8', bg: 'rgba(56, 189, 248, 0.16)', shortName: 'MINER Mk.1' };
+  if (machineId.includes('MinerMk2'))
+    return { accent: '#38bdf8', bg: 'rgba(56, 189, 248, 0.16)', shortName: 'MINER Mk.2' };
+  if (machineId.includes('MinerMk3'))
+    return { accent: '#38bdf8', bg: 'rgba(56, 189, 248, 0.16)', shortName: 'MINER Mk.3' };
+  if (machineId.includes('WaterPump'))
+    return {
+      accent: '#22d3ee',
+      bg: 'rgba(34, 211, 238, 0.16)',
+      shortName: isPt ? "BOMBA D'ÁGUA" : 'WATER PUMP',
+    };
+  if (machineId.includes('OilPump'))
+    return {
+      accent: '#a855f7',
+      bg: 'rgba(168, 85, 247, 0.16)',
+      shortName: isPt ? 'EXTRATOR ÓLEO' : 'OIL PUMP',
+    };
+  if (machineId.includes('Smelter'))
+    return {
+      accent: '#f97316',
+      bg: 'rgba(249, 115, 22, 0.18)',
+      shortName: isPt ? 'FORNALHA' : 'SMELTER',
+    };
+  if (machineId.includes('Foundry'))
+    return {
+      accent: '#ea580c',
+      bg: 'rgba(234, 88, 12, 0.18)',
+      shortName: isPt ? 'FUNDIÇÃO' : 'FOUNDRY',
+    };
+  if (machineId.includes('Constructor'))
+    return {
+      accent: '#3b82f6',
+      bg: 'rgba(59, 130, 246, 0.18)',
+      shortName: isPt ? 'CONSTRUTOR' : 'CONSTRUCTOR',
+    };
+  if (machineId.includes('Assembler'))
+    return {
+      accent: '#a855f7',
+      bg: 'rgba(168, 85, 247, 0.18)',
+      shortName: isPt ? 'MONTADORA' : 'ASSEMBLER',
+    };
+  if (machineId.includes('Manufacturer'))
+    return {
+      accent: '#ec4899',
+      bg: 'rgba(236, 72, 153, 0.18)',
+      shortName: isPt ? 'MANUFATUR.' : 'MANUFACT.',
+    };
+  if (machineId.includes('Refinery'))
+    return {
+      accent: '#14b8a6',
+      bg: 'rgba(20, 184, 166, 0.18)',
+      shortName: isPt ? 'REFINARIA' : 'REFINERY',
+    };
+  if (machineId.includes('Blender'))
+    return {
+      accent: '#06b6d4',
+      bg: 'rgba(6, 182, 212, 0.18)',
+      shortName: isPt ? 'MISTURADOR' : 'BLENDER',
+    };
+  if (machineId.includes('Packager'))
+    return {
+      accent: '#eab308',
+      bg: 'rgba(234, 179, 8, 0.18)',
+      shortName: isPt ? 'EMBALADORA' : 'PACKAGER',
+    };
+  if (machineId.includes('Generator'))
+    return {
+      accent: '#10b981',
+      bg: 'rgba(16, 185, 129, 0.18)',
+      shortName: isPt ? 'GERADOR' : 'GENERATOR',
+    };
+  return {
+    accent: '#94a3b8',
+    bg: 'rgba(148, 163, 184, 0.15)',
+    shortName: isPt ? 'MÁQUINA' : 'MACHINE',
+  };
 }
 
 function getLaneStrokeColor(
@@ -688,141 +771,198 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
               const extItem = solvedNode.extractedItemId
                 ? GAME_DATA.items[solvedNode.extractedItemId]
                 : undefined;
+              const primaryOut = solvedNode.outputs[0];
+              const primaryOutItem = primaryOut ? GAME_DATA.items[primaryOut.itemId] : extItem;
               const blockFp = footprint?.blocks[solvedNode.recipeId];
+              const meta = getMachineVisualMeta(solvedNode.machineId, isPt);
               const powerLabel = solvedNode.isPowerNode
                 ? `+${Math.round(solvedNode.powerProductionMW)} MW`
                 : `-${solvedNode.powerConsumptionMW.toFixed(1)} MW`;
-              const displayTitle = solvedNode.isExtractorNode
-                ? `${t(machine?.name, locale)} — ${t(extItem?.name, locale)}`
-                : solvedNode.isPowerNode
-                ? t(recipe?.name, locale)
-                : `${t(machine?.name, locale)} — ${t(recipe?.name, locale)}`;
-              const frameStrokeColor = solvedNode.isPowerNode
-                ? 'rgba(16, 185, 129, 0.55)'
-                : solvedNode.isExtractorNode
-                ? 'rgba(56, 189, 248, 0.55)'
-                : 'rgba(100, 116, 139, 0.45)';
+              const recipeLabel = solvedNode.isExtractorNode
+                ? t(extItem?.name, locale)
+                : `${t(recipe?.name, locale)}${recipe?.isAlternate ? ' ★' : ''}`;
+              const outputSummary = solvedNode.isPowerNode
+                ? `+${Math.round(solvedNode.powerProductionMW)} MW`
+                : primaryOut
+                ? `${formatRate(primaryOut.ratePerMin)}${
+                    primaryOutItem?.form === 'solid' ? '/m' : ' m³/m'
+                  }`
+                : '';
 
               return (
                 <g key={`frame-${n.id}`} transform={`translate(${n.x}, ${n.y})`}>
-                  {/* Lightweight translucent dashed organizer frame (belts pass cleanly across it!) */}
+                  {/* Lightweight translucent dashed organizer frame color-coded by machine type! */}
                   <rect
                     width={mf.totalWidth}
                     height={mf.totalHeight}
                     rx={14}
                     fill="rgba(14, 21, 32, 0.48)"
-                    stroke={frameStrokeColor}
-                    strokeWidth={1.35}
+                    stroke={meta.accent}
+                    strokeOpacity={0.5}
+                    strokeWidth={1.45}
                     strokeDasharray="7 5"
                   />
-                  {/* Crisp section title header bar */}
+                  {/* Crisp 2-line section title header bar */}
                   <path
                     d={`M 14 0 H ${mf.totalWidth - 14} A 14 14 0 0 1 ${mf.totalWidth} 14 V ${mf.headerHeight} H 0 V 14 A 14 14 0 0 1 14 0 Z`}
-                    fill="rgba(21, 31, 45, 0.9)"
+                    fill="rgba(18, 27, 41, 0.94)"
+                  />
+                  {/* Left machine category color accent stripe */}
+                  <path
+                    d={`M 4 0 H 6 V ${mf.headerHeight} H 0 V 14 A 14 14 0 0 1 4 0 Z`}
+                    fill={meta.accent}
                   />
                   <line
                     x1={0}
                     y1={mf.headerHeight}
                     x2={mf.totalWidth}
                     y2={mf.headerHeight}
-                    stroke="rgba(51, 65, 85, 0.55)"
+                    stroke={meta.accent}
+                    strokeOpacity={0.3}
                     strokeWidth={1}
                   />
 
                   <foreignObject x={0} y={0} width={mf.totalWidth} height={mf.headerHeight}>
-                    <div className="w-full h-full px-3 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 font-mono text-[11px] font-bold text-amber-300 shrink-0">
-                          {solvedNode.machineCount}×
-                        </span>
-                        <span
-                          className="font-semibold text-[11.5px] text-slate-100 truncate"
-                          title={displayTitle}
-                        >
-                          {displayTitle}
-                        </span>
-                        <span
-                          className={`font-mono text-[10.5px] font-semibold shrink-0 ${
-                            solvedNode.isPowerNode ? 'text-emerald-400' : 'text-amber-300/90'
-                          }`}
-                        >
-                          · {powerLabel}
-                        </span>
-                        {blockFp && mf.totalWidth >= 500 && (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800/90 border border-slate-700 font-mono text-[9.5px] text-slate-300 shrink-0">
-                            <Box className="w-2.5 h-2.5 text-sky-400" />
-                            {blockFp.widthFoundations}×{blockFp.lengthFoundations}F
-                          </span>
-                        )}
-                        {mf.totalWidth >= 560 && (
-                          <span className="font-mono text-[9.5px] text-slate-400 shrink-0">
-                            {mf.style === 'balancer' ? '⚖ 0s' : `⏱ ${formatWarmUp(mf.warmUpSeconds)}`}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1 shrink-0">
-                        {profile.allowOverclock && (
-                          <select
-                            value={activeFactory.clockOverrides[solvedNode.recipeId] ?? 100}
-                            onChange={(e) =>
-                              setNodeClockOverride(solvedNode.recipeId, Number(e.target.value))
-                            }
-                            className="bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-[10px] font-mono text-sky-300 cursor-pointer focus:outline-none"
+                    <div className="w-full h-full pl-3.5 pr-2.5 py-1.5 flex flex-col justify-between">
+                      {/* Row 1: Unmistakable Machine Type Pill + FULL Output/Recipe Name + Controls */}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="px-2 py-0.5 rounded font-mono text-[11px] font-extrabold shrink-0 border"
+                            style={{
+                              color: meta.accent,
+                              backgroundColor: meta.bg,
+                              borderColor: `${meta.accent}66`,
+                            }}
                           >
-                            {[100, 150, 200, 250]
-                              .filter((c) => c <= profile.maxClockPercent)
-                              .map((c) => (
-                                <option key={c} value={c}>
-                                  {c}%
-                                </option>
-                              ))}
-                          </select>
-                        )}
+                            {solvedNode.machineCount}× {meta.shortName}
+                          </span>
+                          <span className="text-slate-500 text-xs shrink-0">→</span>
+                          {primaryOutItem && (
+                            <ItemIcon itemId={primaryOutItem.id} size={16} className="shrink-0" />
+                          )}
+                          <span
+                            className="font-bold text-[13px] text-white truncate"
+                            title={recipeLabel}
+                          >
+                            {recipeLabel}
+                          </span>
+                        </div>
 
-                        {profile.allowSomersloops &&
-                          !solvedNode.isPowerNode &&
-                          (machine?.somersloopSlots ?? 0) > 0 && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          {profile.allowOverclock && !solvedNode.machineInstances && (
                             <select
-                              value={activeFactory.somersloopOverrides[solvedNode.recipeId] ?? 0}
+                              value={activeFactory.clockOverrides[solvedNode.recipeId] ?? 100}
                               onChange={(e) =>
-                                setNodeSomersloopOverride(
-                                  solvedNode.recipeId,
-                                  Number(e.target.value)
-                                )
+                                setNodeClockOverride(solvedNode.recipeId, Number(e.target.value))
                               }
-                              className="bg-purple-950/60 border border-purple-500/40 rounded px-1 py-0.5 text-[10px] font-mono text-purple-200 cursor-pointer focus:outline-none"
+                              title={isPt ? 'Overclock desta seção (Power Shards)' : 'Section Overclock (Power Shards)'}
+                              className="bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-[10px] font-mono text-sky-300 cursor-pointer focus:outline-none"
                             >
-                              {Array.from(
-                                { length: (machine?.somersloopSlots ?? 0) + 1 },
-                                (_, idx) => (
-                                  <option key={idx} value={idx}>
-                                    {idx} Loop{idx === 1 ? '' : 's'}
+                              {[100, 125, 150, 200, 250]
+                                .filter((c) => c <= profile.maxClockPercent)
+                                .map((c) => (
+                                  <option key={c} value={c}>
+                                    {c}%{c > 100 ? ` ⚡${c <= 150 ? 1 : c <= 200 ? 2 : 3}` : ''}
                                   </option>
-                                )
-                              )}
+                                ))}
                             </select>
                           )}
 
-                        <button
-                          onClick={() => setPreviewBpNode(solvedNode)}
-                          title={
-                            isPt
-                              ? 'Visualizar planta no Blueprint Designer e baixar .sbp'
-                              : 'Preview in Blueprint Designer and export .sbp'
-                          }
-                          className="px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/30 border border-sky-500/40 text-[10px] font-mono text-sky-200 flex items-center gap-1 cursor-pointer"
-                        >
-                          <Download className="w-2.5 h-2.5" />
-                          .sbp
-                        </button>
+                          {profile.allowSomersloops &&
+                            !solvedNode.isPowerNode &&
+                            !solvedNode.isExtractorNode &&
+                            (machine?.somersloopSlots ?? 0) > 0 && (
+                              <select
+                                value={activeFactory.somersloopOverrides[solvedNode.recipeId] ?? 0}
+                                onChange={(e) =>
+                                  setNodeSomersloopOverride(
+                                    solvedNode.recipeId,
+                                    Number(e.target.value)
+                                  )
+                                }
+                                title={isPt ? 'Somersloops por máquina (amplifica saída até 2×)' : 'Somersloops per machine (up to 2x output)'}
+                                className="bg-purple-950/70 border border-purple-500/50 rounded px-1 py-0.5 text-[10px] font-mono text-purple-200 cursor-pointer focus:outline-none"
+                              >
+                                {Array.from(
+                                  { length: (machine?.somersloopSlots ?? 0) + 1 },
+                                  (_, idx) => (
+                                    <option key={idx} value={idx}>
+                                      🌀 {idx}/{machine?.somersloopSlots}
+                                    </option>
+                                  )
+                                )}
+                              </select>
+                            )}
 
-                        <button
-                          onClick={() => toggleNodeExpanded(solvedNode.recipeId)}
-                          className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                        >
-                          <Minimize2 className="w-3 h-3" />
-                        </button>
+                          <button
+                            onClick={() => setPreviewBpNode(solvedNode)}
+                            title={
+                              isPt
+                                ? 'Visualizar planta no Blueprint Designer e baixar .sbp'
+                                : 'Preview in Blueprint Designer and export .sbp'
+                            }
+                            className="px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/30 border border-sky-500/40 text-[10px] font-mono text-sky-200 flex items-center gap-1 cursor-pointer"
+                          >
+                            <Download className="w-2.5 h-2.5" />
+                            .sbp
+                          </button>
+
+                          <button
+                            onClick={() => toggleNodeExpanded(solvedNode.recipeId)}
+                            className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                          >
+                            <Minimize2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Row 2: Clean Telemetry Strip (Output rate, Power, Footprint, Shards & Somersloops!) */}
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {outputSummary && (
+                            <span className="text-emerald-300 font-semibold">
+                              {isPt ? 'Saída:' : 'Out:'} {outputSummary}
+                            </span>
+                          )}
+                          <span
+                            className={
+                              solvedNode.isPowerNode
+                                ? 'text-emerald-400 font-semibold'
+                                : 'text-amber-300/90'
+                            }
+                          >
+                            {powerLabel}
+                          </span>
+                          {blockFp && (
+                            <span className="inline-flex items-center gap-1 text-slate-300">
+                              <Box className="w-2.5 h-2.5 text-sky-400" />
+                              {blockFp.widthFoundations}×{blockFp.lengthFoundations}F
+                            </span>
+                          )}
+                          <span>
+                            {mf.style === 'balancer' ? '⚖ 0s' : `⏱ ${formatWarmUp(mf.warmUpSeconds)}`}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {solvedNode.powerShardsNeeded > 0 && (
+                            <span className="px-1.5 py-0.2 rounded bg-sky-500/15 border border-sky-500/40 text-sky-300 font-bold">
+                              ⚡ {solvedNode.powerShardsNeeded} Shards
+                            </span>
+                          )}
+                          {solvedNode.totalSomersloops > 0 && (
+                            <span className="px-1.5 py-0.2 rounded bg-purple-500/20 border border-purple-500/50 text-purple-200 font-bold">
+                              🌀 {solvedNode.totalSomersloops} Loops (
+                              {Math.round(
+                                (1 +
+                                  solvedNode.somersloopsPerMachine /
+                                    Math.max(1, machine?.somersloopSlots ?? 1)) *
+                                  100
+                              )}
+                              %)
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </foreignObject>
@@ -1230,30 +1370,27 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
               const solvedNode = nodeMap.get(n.id);
               if (!solvedNode) return null;
               const recipe = GAME_DATA.recipes[solvedNode.recipeId];
-              const machine = GAME_DATA.machines[solvedNode.machineId];
               const extItem = solvedNode.extractedItemId
                 ? GAME_DATA.items[solvedNode.extractedItemId]
                 : undefined;
+              const primaryOut = solvedNode.outputs[0];
+              const primaryOutItem = primaryOut ? GAME_DATA.items[primaryOut.itemId] : extItem;
               const mf = manifolds[solvedNode.recipeId];
               const blockFp = footprint?.blocks[solvedNode.recipeId];
+              const meta = getMachineVisualMeta(solvedNode.machineId, isPt);
               const powerLabel = solvedNode.isPowerNode
                 ? `+${Math.round(solvedNode.powerProductionMW)} MW`
                 : `-${solvedNode.powerConsumptionMW.toFixed(1)} MW`;
-              const displayTitle = solvedNode.isExtractorNode
-                ? `${t(machine?.name, locale)} — ${t(extItem?.name, locale)}`
-                : solvedNode.isPowerNode
-                ? t(recipe?.name, locale)
-                : `${t(machine?.name, locale)} — ${t(recipe?.name, locale)}`;
               const displaySubtitle = solvedNode.isExtractorNode
-                ? `${t(extItem?.name, locale)} (${formatRate(solvedNode.outputs[0]?.ratePerMin ?? 0)}${
-                    extItem?.form === 'solid' ? '/m' : ' m³/m'
-                  })`
+                ? t(extItem?.name, locale)
                 : `${t(recipe?.name, locale)}${recipe?.isAlternate ? ' ★' : ''}`;
-              const blockBorderColor = solvedNode.isPowerNode
-                ? '#10b981'
-                : solvedNode.isExtractorNode
-                ? '#38bdf8'
-                : '#334155';
+              const outRateLabel = solvedNode.isPowerNode
+                ? `+${Math.round(solvedNode.powerProductionMW)} MW`
+                : primaryOut
+                ? `${formatRate(primaryOut.ratePerMin)}${
+                    primaryOutItem?.form === 'solid' ? '/m' : ' m³/m'
+                  }`
+                : '';
 
               if (!n.expanded || !mf) {
                 return (
@@ -1263,33 +1400,54 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                       height={n.height}
                       rx={12}
                       fill="#111926"
-                      stroke={blockBorderColor}
-                      strokeWidth={1.5}
+                      stroke={meta.accent}
+                      strokeOpacity={0.75}
+                      strokeWidth={1.6}
                     />
                     <path
-                      d={`M 12 0 H ${n.width - 12} A 12 12 0 0 1 ${n.width} 12 V 34 H 0 V 12 A 12 12 0 0 1 12 0 Z`}
-                      fill="#162030"
+                      d={`M 12 0 H ${n.width - 12} A 12 12 0 0 1 ${n.width} 12 V 36 H 0 V 12 A 12 12 0 0 1 12 0 Z`}
+                      fill="#162133"
                     />
-                    <MachineGlyph machineId={solvedNode.machineId} x={10} y={5} size={22} />
+                    <rect x={0} y={10} width={4} height={n.height - 20} rx={2} fill={meta.accent} />
+                    <MachineGlyph machineId={solvedNode.machineId} x={12} y={7} size={22} />
                     <text
-                      x={38}
-                      y={21}
-                      fill={solvedNode.isExtractorNode ? '#38bdf8' : '#f59e0b'}
-                      fontSize={12}
+                      x={40}
+                      y={22}
+                      fill={meta.accent}
+                      fontSize={11.5}
                       fontFamily="JetBrains Mono, monospace"
+                      fontWeight={800}
+                    >
+                      {solvedNode.machineCount}× {meta.shortName}
+                    </text>
+                    {outRateLabel && (
+                      <text
+                        x={n.width - 10}
+                        y={22}
+                        textAnchor="end"
+                        fill="#34d399"
+                        fontSize={10.5}
+                        fontFamily="JetBrains Mono, monospace"
+                        fontWeight={700}
+                      >
+                        {outRateLabel}
+                      </text>
+                    )}
+
+                    {primaryOutItem && <ItemGlyph itemId={primaryOutItem.id} x={14} y={44} size={18} />}
+                    <text
+                      x={primaryOutItem ? 38 : 14}
+                      y={58}
+                      fill="#f8fafc"
+                      fontSize={12.5}
                       fontWeight={700}
                     >
-                      {solvedNode.machineCount}×
+                      {displaySubtitle.slice(0, 26)}
                     </text>
-                    <text x={66} y={21} fill="#f8fafc" fontSize={11.5} fontWeight={600}>
-                      {t(machine?.name, locale).slice(0, 17)}
-                    </text>
-                    <text x={12} y={52} fill="#cbd5e1" fontSize={11} fontWeight={500}>
-                      {displaySubtitle.slice(0, 28)}
-                    </text>
+
                     <text
-                      x={12}
-                      y={71}
+                      x={14}
+                      y={81}
                       fill={solvedNode.isPowerNode ? '#34d399' : '#94a3b8'}
                       fontSize={10}
                       fontFamily="JetBrains Mono, monospace"
@@ -1298,16 +1456,18 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                       {blockFp ? `${blockFp.widthFoundations}×${blockFp.lengthFoundations}F` : ''}
                     </text>
                     <text
-                      x={12}
-                      y={89}
+                      x={14}
+                      y={102}
                       fill="#64748b"
                       fontSize={9.5}
                       fontFamily="JetBrains Mono, monospace"
                     >
                       [{mf?.rowsPerGroup.join('+')}] · {solvedNode.machineClocks[0]}%
+                      {solvedNode.powerShardsNeeded > 0 ? ` · ⚡${solvedNode.powerShardsNeeded}` : ''}
+                      {solvedNode.totalSomersloops > 0 ? ` · 🌀${solvedNode.totalSomersloops}` : ''}
                     </text>
 
-                    <foreignObject x={n.width - 102} y={n.height - 32} width={94} height={24}>
+                    <foreignObject x={n.width - 104} y={n.height - 34} width={94} height={24}>
                       <button
                         onClick={() => toggleNodeExpanded(solvedNode.recipeId)}
                         className="w-full h-full rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/50 text-[10px] font-mono font-semibold text-amber-200 flex items-center justify-center gap-1 cursor-pointer"
@@ -1860,10 +2020,30 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                     );
                   })}
 
-                  {/* Individual Machine Slots with FICSIT Vector Icons! */}
+                  {/* Individual Machine Slots with Clear Machine Type, Output Rate, Shards & Somersloops! */}
                   {mf.machines.map((slot) => {
                     const checkKey = slot.id;
                     const isBuilt = Boolean(activeFactory.builtChecklist[checkKey]);
+                    const slotMachineId = slot.machineId ?? solvedNode.machineId;
+                    const slotMeta = getMachineVisualMeta(slotMachineId, isPt);
+                    const slotOut = slot.outputPorts[0];
+                    const slotOutRateText = slotOut
+                      ? `${formatRate(slotOut.ratePerMin)}${slotOut.form === 'solid' ? '/m' : ' m³'}`
+                      : solvedNode.isPowerNode
+                      ? `${Math.round(
+                          ((GAME_DATA.recipes[solvedNode.recipeId]?.powerGeneratedMW ?? 0) *
+                            slot.clockPercent) /
+                            100
+                        )} MW`
+                      : '';
+                    const slotShards = slot.powerShards ?? 0;
+                    const slotSloops = slot.somersloops ?? 0;
+                    const clockText =
+                      slotShards > 0
+                        ? `${slot.clockPercent}% ⚡${slotShards}`
+                        : `${slot.clockPercent}%`;
+                    const topRightLabel = slot.tag ?? slotMeta.shortName;
+
                     return (
                       <g
                         key={slot.id}
@@ -1874,55 +2054,69 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                         <rect
                           width={slot.width}
                           height={slot.height}
-                          rx={8}
-                          fill={isBuilt ? '#064e3b' : '#141d2b'}
-                          stroke={
-                            isBuilt
-                              ? '#10b981'
-                              : solvedNode.isPowerNode
-                              ? '#059669'
-                              : '#334155'
-                          }
-                          strokeWidth={isBuilt ? 1.8 : 1.2}
+                          rx={9}
+                          fill={isBuilt ? '#064e3b' : '#131d2d'}
+                          stroke={isBuilt ? '#10b981' : slotMeta.accent}
+                          strokeOpacity={isBuilt ? 1 : 0.6}
+                          strokeWidth={isBuilt ? 1.9 : 1.3}
+                        />
+                        {/* Top machine-category accent bar */}
+                        <path
+                          d={`M 9 0 H ${slot.width - 9} A 9 9 0 0 1 ${slot.width} 5 V 6 H 0 V 5 A 9 9 0 0 1 9 0 Z`}
+                          fill={isBuilt ? '#10b981' : slotMeta.accent}
+                          opacity={0.85}
                         />
 
+                        {/* Top Row: #index on left, Machine Type / Purity Tag on right */}
                         <text
                           x={8}
-                          y={15}
-                          fill={isBuilt ? '#6ee7b7' : '#64748b'}
-                          fontSize={9}
+                          y={19}
+                          fill={isBuilt ? '#6ee7b7' : '#94a3b8'}
+                          fontSize={8.8}
                           fontFamily="JetBrains Mono, monospace"
-                          fontWeight={600}
+                          fontWeight={700}
                         >
                           #{slot.index + 1}
                         </text>
-                        {isBuilt && (
+                        <text
+                          x={slot.width - 8}
+                          y={19}
+                          textAnchor="end"
+                          fill={isBuilt ? '#6ee7b7' : slotMeta.accent}
+                          fontSize={7.6}
+                          fontFamily="JetBrains Mono, monospace"
+                          fontWeight={800}
+                        >
+                          {isBuilt ? `✓ ${topRightLabel}` : topRightLabel}
+                        </text>
+
+                        {/* Middle Row: Vector Machine Icon + Per-Machine Output Rate */}
+                        <MachineGlyph
+                          machineId={slotMachineId}
+                          x={12}
+                          y={26}
+                          size={26}
+                        />
+                        {slotOutRateText && (
                           <text
-                            x={slot.width - 8}
-                            y={15}
+                            x={slot.width - 10}
+                            y={42}
                             textAnchor="end"
-                            fill="#34d399"
-                            fontSize={10}
+                            fill="#e2e8f0"
+                            fontSize={10.5}
+                            fontFamily="JetBrains Mono, monospace"
                             fontWeight={700}
                           >
-                            ✓
+                            {slotOutRateText}
                           </text>
                         )}
 
-                        {/* Vector Machine Icon centered cleanly */}
-                        <MachineGlyph
-                          machineId={solvedNode.machineId}
-                          x={slot.width / 2 - 13}
-                          y={12}
-                          size={26}
-                        />
-
-                        {/* Clock speed pill */}
+                        {/* Bottom Row: Clock + Shards Pill (and Somersloop badge when slotted!) */}
                         <rect
-                          x={slot.width / 2 - 25}
-                          y={44}
-                          width={50}
-                          height={17}
+                          x={8}
+                          y={61}
+                          width={slotSloops > 0 ? slot.width - 46 : slot.width - 16}
+                          height={18}
                           rx={4}
                           fill={slot.clockPercent > 100.01 ? '#1e3a5f' : '#0b1118'}
                           stroke={
@@ -1935,8 +2129,8 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                           strokeWidth={0.9}
                         />
                         <text
-                          x={slot.width / 2}
-                          y={52.5}
+                          x={slotSloops > 0 ? 8 + (slot.width - 46) / 2 : slot.width / 2}
+                          y={70}
                           textAnchor="middle"
                           dominantBaseline="central"
                           fill={
@@ -1946,12 +2140,37 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                               ? '#fcd34d'
                               : '#cbd5e1'
                           }
-                          fontSize={9.5}
+                          fontSize={9}
                           fontFamily="JetBrains Mono, monospace"
                           fontWeight={700}
                         >
-                          {slot.clockPercent}%
+                          {clockText}
                         </text>
+
+                        {slotSloops > 0 && (
+                          <g transform={`translate(${slot.width - 34}, 61)`}>
+                            <rect
+                              width={26}
+                              height={18}
+                              rx={4}
+                              fill="#3b0764"
+                              stroke="#c084fc"
+                              strokeWidth={1}
+                            />
+                            <text
+                              x={13}
+                              y={9}
+                              textAnchor="middle"
+                              dominantBaseline="central"
+                              fill="#f3e8ff"
+                              fontSize={8.5}
+                              fontFamily="JetBrains Mono, monospace"
+                              fontWeight={800}
+                            >
+                              🌀{slotSloops}
+                            </text>
+                          </g>
+                        )}
 
                         {slot.inputPorts.map((p, pIdx) => {
                           const it = GAME_DATA.items[p.itemId];
