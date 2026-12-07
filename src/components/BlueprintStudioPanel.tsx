@@ -464,12 +464,12 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color('#070b11');
-    scene.fog = new THREE.FogExp2('#070b11', 0.0022);
+    scene.fog = new THREE.FogExp2('#070b11', 0.0011);
 
     const width = container.clientWidth || 800;
     const height = container.clientHeight || 540;
 
-    const camera = new THREE.PerspectiveCamera(44, width / height, 0.2, 1600);
+    const camera = new THREE.PerspectiveCamera(44, width / height, 0.2, 2600);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -487,7 +487,7 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
     controls.dampingFactor = 0.07;
     controls.maxPolarAngle = Math.PI / 2 - 0.02;
     controls.minDistance = 8;
-    controls.maxDistance = 420;
+    controls.maxDistance = Math.max(520, Math.max(plan.widthMeters * effectiveCopies, plan.lengthMeters, plan.totalHeightMeters) * 4.5);
     controlsRef.current = controls;
 
     // Studio Lighting (brighter industrial studio fill so every machine & belt reads clearly!)
@@ -863,8 +863,8 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
         });
         const cone = new THREE.Mesh(new THREE.ConeGeometry(0.48, 1.15, 8), coneMat);
         cone.position.set(port.x, port.z + 0.65, port.y);
-        // Point along +X for modular pass-through, or +Z/-Z for inputs/outputs
-        if (port.kind === 'pass-in' || port.kind === 'pass-out') {
+        // Point along +X for right-edge outputs & modular pass-through, or +Z for front inputs
+        if (port.kind === 'pass-in' || port.kind === 'pass-out' || port.x >= plan.widthMeters - 0.5) {
           cone.rotation.z = -Math.PI / 2;
         } else {
           cone.rotation.x = Math.PI / 2;
@@ -1087,6 +1087,10 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
               { w: 4, l: 4, tag: '4×4 Mk1' },
               { w: 5, l: 5, tag: '5×5 Mk2' },
               { w: 6, l: 6, tag: '6×6 Mk3' },
+              { w: 8, l: 8, tag: '8×8' },
+              { w: 10, l: 10, tag: '10×10' },
+              { w: 12, l: 12, tag: '12×12' },
+              { w: 16, l: 16, tag: '16×16' },
             ].map((p) => {
               const active = options.widthFoundations === p.w && options.lengthFoundations === p.l;
               return (
@@ -1110,7 +1114,7 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
           <div className="grid grid-cols-2 gap-2">
             <div className="flex items-center justify-between px-2.5 py-1.5 rounded-md bg-slate-900/90 border border-slate-800 text-xs">
               <span className="text-slate-400">{isPt ? 'Largura' : 'Width'}</span>
-              <div className="flex items-center gap-1.5 font-mono">
+              <div className="flex items-center gap-1 font-mono">
                 <button
                   onClick={() =>
                     setOptions((o) => ({ ...o, widthFoundations: Math.max(2, o.widthFoundations - 1) }))
@@ -1119,10 +1123,22 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
                 >
                   -
                 </button>
-                <span className="w-5 text-center text-slate-100">{options.widthFoundations}</span>
+                <input
+                  type="number"
+                  min={2}
+                  max={24}
+                  value={options.widthFoundations}
+                  onChange={(e) => {
+                    const v = parseInt(e.target.value, 10);
+                    if (!Number.isNaN(v)) {
+                      setOptions((o) => ({ ...o, widthFoundations: Math.max(2, Math.min(24, v)) }));
+                    }
+                  }}
+                  className="w-9 text-center bg-slate-950 border border-slate-700/80 rounded text-slate-100 text-xs py-0.5 focus:outline-none focus:border-amber-400"
+                />
                 <button
                   onClick={() =>
-                    setOptions((o) => ({ ...o, widthFoundations: Math.min(6, o.widthFoundations + 1) }))
+                    setOptions((o) => ({ ...o, widthFoundations: Math.min(24, o.widthFoundations + 1) }))
                   }
                   className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
                 >
@@ -1133,7 +1149,7 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
 
             <div className="flex items-center justify-between px-2.5 py-1.5 rounded-md bg-slate-900/90 border border-slate-800 text-xs">
               <span className="text-slate-400">{isPt ? 'Compr.' : 'Length'}</span>
-              <div className="flex items-center gap-1.5 font-mono">
+              <div className="flex items-center gap-1 font-mono">
                 <button
                   onClick={() =>
                     setOptions((o) => ({ ...o, lengthFoundations: Math.max(2, o.lengthFoundations - 1) }))
@@ -1142,10 +1158,22 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
                 >
                   -
                 </button>
-                <span className="w-5 text-center text-slate-100">{options.lengthFoundations}</span>
+                <input
+                  type="number"
+                  min={2}
+                  max={24}
+                  value={options.lengthFoundations}
+                  onChange={(e) => {
+                    const v = parseInt(e.target.value, 10);
+                    if (!Number.isNaN(v)) {
+                      setOptions((o) => ({ ...o, lengthFoundations: Math.max(2, Math.min(24, v)) }));
+                    }
+                  }}
+                  className="w-9 text-center bg-slate-950 border border-slate-700/80 rounded text-slate-100 text-xs py-0.5 focus:outline-none focus:border-amber-400"
+                />
                 <button
                   onClick={() =>
-                    setOptions((o) => ({ ...o, lengthFoundations: Math.min(6, o.lengthFoundations + 1) }))
+                    setOptions((o) => ({ ...o, lengthFoundations: Math.min(24, o.lengthFoundations + 1) }))
                   }
                   className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
                 >

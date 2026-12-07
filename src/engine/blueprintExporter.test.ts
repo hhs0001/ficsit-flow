@@ -99,14 +99,17 @@ describe('Satisfactory Blueprint (.sbp/.sbpcfg) Exporter', () => {
     expect(verticalCleanPlan.ports.some((p) => p.kind === 'pass-in')).toBe(true);
     expect(verticalCleanPlan.ports.some((p) => p.kind === 'pass-out')).toBe(true);
     expect(verticalCleanPlan.powerPoles.some((p) => p.isModularEdge)).toBe(true);
-    // Mathematical 3D AABB Zero-Clipping Guarantee!
+    // Mathematical 3D AABB Zero-Clipping Guarantee (including Belt × Belt!)
     expect(verticalCleanPlan.clippingStats.machineMachineOverlaps).toBe(0);
     expect(verticalCleanPlan.clippingStats.machineJunctionOverlaps).toBe(0);
     expect(verticalCleanPlan.clippingStats.machineConduitOverlaps).toBe(0);
+    expect(verticalCleanPlan.clippingStats.conduitConduitOverlaps).toBe(0);
     expect(verticalCleanPlan.clippingStats.machineLiftOverlaps).toBe(0);
     expect(verticalCleanPlan.clippingStats.liftLiftOverlaps).toBe(0);
     expect(verticalCleanPlan.clippingStats.roofOverlaps).toBe(0);
     expect(verticalCleanPlan.clippingStats.totalOverlaps).toBe(0);
+    // Final OUT port always wired!
+    expect(verticalCleanPlan.ports.some((p) => p.kind === 'output')).toBe(true);
 
     // Binary .sbp + .sbpcfg round-trip verification!
     const bin = await buildFullFactorySbpBinary(verticalCleanPlan, profile);
@@ -123,7 +126,31 @@ describe('Satisfactory Blueprint (.sbp/.sbpcfg) Exporter', () => {
     expect(parsed.objects.some((o) => o.typePath.includes('Build_StorageContainerMk'))).toBe(true);
     expect(parsed.header.recipeReferences.length).toBeGreaterThanOrEqual(3);
 
-    // 2. Compact 3x3 Mode (noClipping: false) respects tight 3x3 footprint!
+    // 2. Uncapped Large Footprint (10x10) + Non-Modular Output Storage -> 0 Belt×Belt Clippings & OUT port!
+    const largePlan = planFactoryBlueprint(
+      solved,
+      profile,
+      'Large ModFrame 10x10',
+      {
+        widthFoundations: 10,
+        lengthFoundations: 10,
+        vertical: true,
+        modularTileable: false,
+        includeOutputStorage: true,
+        includePowerGrid: true,
+        includeWalls: false,
+        includeExtractors: false,
+        noClipping: true,
+      },
+      'pt-BR'
+    );
+    expect(largePlan.widthFoundations).toBe(10);
+    expect(largePlan.lengthFoundations).toBe(10);
+    expect(largePlan.ports.some((p) => p.kind === 'output')).toBe(true);
+    expect(largePlan.clippingStats.conduitConduitOverlaps).toBe(0);
+    expect(largePlan.clippingStats.totalOverlaps).toBe(0);
+
+    // 3. Compact 3x3 Mode (noClipping: false) respects tight 3x3 footprint!
     const compactPlan = planFactoryBlueprint(
       solved,
       profile,
@@ -145,7 +172,7 @@ describe('Satisfactory Blueprint (.sbp/.sbpcfg) Exporter', () => {
     expect(compactPlan.lengthFoundations).toBe(3);
     expect(compactPlan.floorCount).toBeGreaterThanOrEqual(2);
 
-    // 3. Flat Single-Floor Mode (vertical: false, noClipping: true) -> also 0 clippings!
+    // 4. Flat Single-Floor Mode (vertical: false, noClipping: true) -> also 0 clippings & OUT port!
     const flatPlan = planFactoryBlueprint(
       solved,
       profile,
@@ -168,7 +195,9 @@ describe('Satisfactory Blueprint (.sbp/.sbpcfg) Exporter', () => {
     expect(flatPlan.stats.lifts).toBe(0);
     expect(flatPlan.machines.every((m) => m.floorIndex === 0)).toBe(true);
     expect(flatPlan.ports.some((p) => p.kind === 'pass-in')).toBe(false);
+    expect(flatPlan.ports.some((p) => p.kind === 'output')).toBe(true);
     expect(flatPlan.powerPoles.some((p) => p.isModularEdge)).toBe(false);
+    expect(flatPlan.clippingStats.conduitConduitOverlaps).toBe(0);
     expect(flatPlan.clippingStats.totalOverlaps).toBe(0);
   });
 });
