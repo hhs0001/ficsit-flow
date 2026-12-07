@@ -24,7 +24,7 @@ interface FootprintBomPanelProps {
 }
 
 export const FootprintBomPanel: React.FC<FootprintBomPanelProps> = ({ solveResult }) => {
-  const { locale, profile, factories, activeFactoryId } = usePlannerStore();
+  const { locale, profile, factories, activeFactoryId, setActiveTab } = usePlannerStore();
   const isPt = locale === 'pt-BR';
   const activeFactory = factories.find((f) => f.id === activeFactoryId) ?? factories[0];
   const [downloadedId, setDownloadedId] = useState<string | null>(null);
@@ -66,18 +66,27 @@ export const FootprintBomPanel: React.FC<FootprintBomPanelProps> = ({ solveResul
   return (
     <div className="flex-1 overflow-y-auto p-6 bg-[#0b0f14]">
       <div className="max-w-6xl mx-auto space-y-6">
-        <div className="pb-4 border-b border-slate-800">
-          <h1 className="text-xl font-bold text-slate-100 flex items-center gap-2">
-            <Ruler className="w-5 h-5 text-amber-400" />
-            {isPt
-              ? `Tamanho da Fábrica, Lista de Compras & Blueprints — ${activeFactory.name}`
-              : `Factory Size, Bill of Materials & Blueprints — ${activeFactory.name}`}
-          </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            {isPt
-              ? 'Calculado com as dimensões reais (metros) das máquinas do Satisfactory 1.1 + corredores de manifold e logística.'
-              : 'Computed from real Satisfactory 1.1 building dimensions (meters) plus manifold corridors and logistics spacing.'}
-          </p>
+        <div className="pb-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-bold text-slate-100 flex items-center gap-2">
+              <Ruler className="w-5 h-5 text-amber-400" />
+              {isPt
+                ? `Tamanho da Fábrica, Lista de Compras & Blueprints — ${activeFactory.name}`
+                : `Factory Size, Bill of Materials & Blueprints — ${activeFactory.name}`}
+            </h1>
+            <p className="text-xs text-slate-400 mt-1">
+              {isPt
+                ? 'Calculado com as dimensões reais (metros) das máquinas do Satisfactory 1.1 + corredores de manifold e logística.'
+                : 'Computed from real Satisfactory 1.1 building dimensions (meters) plus manifold corridors and logistics spacing.'}
+            </p>
+          </div>
+          <button
+            onClick={() => setActiveTab('blueprint')}
+            className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/50 text-xs font-semibold text-sky-200 transition-colors cursor-pointer shrink-0"
+          >
+            <Box className="w-4 h-4 text-sky-400" />
+            {isPt ? 'Abrir Estúdio Blueprint 3D (Fábrica Inteira)' : 'Open 3D Blueprint Studio (Full Factory)'}
+          </button>
         </div>
 
         {/* Summary KPI Cards */}

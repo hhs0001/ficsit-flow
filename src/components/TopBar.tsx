@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
+  Box,
   Check,
   Compass,
   Copy,
@@ -63,6 +64,7 @@ export const TopBar: React.FC = () => {
 
   const tabs: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [
     { id: 'diagram', label: isPt ? 'Diagrama' : 'Diagram', icon: <Layers className="w-4 h-4" /> },
+    { id: 'blueprint', label: isPt ? 'Blueprint 3D' : '3D Blueprint', icon: <Box className="w-4 h-4" /> },
     { id: 'site', label: isPt ? 'Plano de Fábrica' : 'Site Planner', icon: <Navigation className="w-4 h-4" /> },
     { id: 'compare', label: isPt ? 'Otimizar & Comparar' : 'Optimize', icon: <GitCompare className="w-4 h-4" /> },
     { id: 'footprint', label: isPt ? 'BOM & .sbp' : 'BOM & .sbp', icon: <Ruler className="w-4 h-4" /> },

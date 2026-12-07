@@ -12,6 +12,7 @@ import { ComparePanel } from './components/ComparePanel';
 import { QuickAddModal } from './components/QuickAddModal';
 
 const Factory3DView = lazy(() => import('./components/Factory3DView'));
+const BlueprintStudioPanel = lazy(() => import('./components/BlueprintStudioPanel'));
 
 export const App: React.FC = () => {
   const {
@@ -119,6 +120,17 @@ export const App: React.FC = () => {
               <HybridCanvas solveResult={activeSolveResult} />
             )}
           </>
+        )}
+        {activeTab === 'blueprint' && (
+          <Suspense
+            fallback={
+              <div className="flex-1 blueprint-grid flex items-center justify-center text-xs font-mono text-sky-300">
+                Carregando Estúdio Blueprint 3D...
+              </div>
+            }
+          >
+            <BlueprintStudioPanel solveResult={activeSolveResult} />
+          </Suspense>
         )}
         {activeTab === 'site' && <SitePlannerPanel />}
         {activeTab === 'progression' && <ProgressionPanel solveResult={activeSolveResult} />}

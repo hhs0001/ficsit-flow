@@ -11,7 +11,7 @@ import type {
 } from '../types/game';
 import { createProfileForPhase } from '../data/gameData';
 
-export type ActiveTab = 'diagram' | 'site' | 'progression' | 'guide' | 'footprint' | 'compare';
+export type ActiveTab = 'diagram' | 'blueprint' | 'site' | 'progression' | 'guide' | 'footprint' | 'compare';
 export type LayerFilter = 'all' | 'solids' | 'fluids' | 'power';
 export type QuickAddKind = 'target-exact' | 'target-max' | 'power' | 'limit' | 'external';
 
