@@ -102,6 +102,7 @@ export const SitePlannerPanel: React.FC = () => {
   const solveResult = solveResults[activeFactory.id];
 
   const svgRef = useRef<SVGSVGElement>(null);
+  const mapContainerRef = useRef<HTMLDivElement>(null);
 
   // Camera viewport in real Satisfactory world meters!
   const [view, setView] = useState<{ cx: number; cy: number; span: number }>({
@@ -109,6 +110,13 @@ export const SitePlannerPanel: React.FC = () => {
     cy: 200,
     span: 7200,
   });
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const [mapFocused, setMapFocused] = useState(false);
+  const mapFocusedRef = useRef(false);
+  mapFocusedRef.current = mapFocused;
+  const [scrollHint, setScrollHint] = useState(false);
+  const scrollHintTimer = useRef<number | null>(null);
   const [draggingPin, setDraggingPin] = useState<'factory' | string | null>(null);
   const [panning, setPanning] = useState(false);
   const panStartRef = useRef({ clientX: 0, clientY: 0, cx: 0, cy: 0 });
@@ -389,23 +397,72 @@ export const SitePlannerPanel: React.FC = () => {
     };
   };
 
-  const handleWheel = (e: React.WheelEvent<SVGSVGElement>) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 0.82 : 1.22;
-    const pt = clientToWorld(e.clientX, e.clientY);
-    setView((prev) => {
-      const nextSpan = Math.max(450, Math.min(8200, Math.round(prev.span * factor)));
-      if (!pt) return { ...prev, span: nextSpan };
-      const ratio = nextSpan / prev.span;
-      return {
+  // Click outside map or press Escape to release map scroll-lock back to normal page scroll
+  useEffect(() => {
+    const onDocDown = (e: PointerEvent) => {
+      if (mapContainerRef.current && !mapContainerRef.current.contains(e.target as Node)) {
+        setMapFocused(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMapFocused(false);
+    };
+    window.addEventListener('pointerdown', onDocDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onDocDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  // Native NON-PASSIVE wheel listener so e.preventDefault() truly stops page scroll when map is focused!
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+
+    const onNativeWheel = (e: WheelEvent) => {
+      if (!mapFocusedRef.current && !e.ctrlKey && !e.metaKey) {
+        // Let page scroll naturally, and show a gentle hint telling user to click map to zoom
+        setScrollHint(true);
+        if (scrollHintTimer.current) window.clearTimeout(scrollHintTimer.current);
+        scrollHintTimer.current = window.setTimeout(() => setScrollHint(false), 1800);
+        return;
+      }
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      const rect = svg.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const cur = viewRef.current;
+      const curVbX = cur.cx - cur.span / 2;
+      const curVbY = cur.cy - cur.span * 0.36;
+      const curVbW = cur.span;
+      const curVbH = cur.span * 0.72;
+      const ptX = curVbX + ((e.clientX - rect.left) / rect.width) * curVbW;
+      const ptY = curVbY + ((e.clientY - rect.top) / rect.height) * curVbH;
+
+      const factor = e.deltaY < 0 ? 0.82 : 1.22;
+      const nextSpan = Math.max(450, Math.min(8200, Math.round(cur.span * factor)));
+      const ratio = nextSpan / cur.span;
+
+      setView({
         span: nextSpan,
-        cx: Math.round(pt.x - (pt.x - prev.cx) * ratio),
-        cy: Math.round(pt.y - (pt.y - prev.cy) * ratio),
-      };
-    });
-  };
+        cx: Math.round(ptX - (ptX - cur.cx) * ratio),
+        cy: Math.round(ptY - (ptY - cur.cy) * ratio),
+      });
+    };
+
+    svg.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => {
+      svg.removeEventListener('wheel', onNativeWheel);
+    };
+  }, []);
 
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    setMapFocused(true);
+    setScrollHint(false);
     if (draggingPin) return;
     setPanning(true);
     panStartRef.current = {
@@ -637,7 +694,18 @@ export const SitePlannerPanel: React.FC = () => {
             </div>
 
             {/* Interactive SVG World Map Container */}
-            <div className="rounded-xl border border-slate-700/80 bg-[#060a10] overflow-hidden shadow-2xl relative">
+            <div
+              ref={mapContainerRef}
+              onPointerDown={() => {
+                setMapFocused(true);
+                setScrollHint(false);
+              }}
+              className={`rounded-xl border bg-[#060a10] overflow-hidden shadow-2xl relative transition-all ${
+                mapFocused
+                  ? 'border-amber-400/80 ring-2 ring-amber-400/25'
+                  : 'border-slate-700/80'
+              }`}
+            >
               {/* Map HUD Top Bar */}
               <div className="px-3 py-1.5 border-b border-slate-800/90 bg-[#0e1520] flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-mono">
                 <div className="flex items-center gap-2 text-slate-300">
@@ -653,6 +721,25 @@ export const SitePlannerPanel: React.FC = () => {
                       <span className="text-emerald-300">{totalBeltMeters.toLocaleString()}m</span>
                     </>
                   )}
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMapFocused((v) => !v);
+                    }}
+                    className={`px-1.5 py-0.5 rounded text-[9.5px] border cursor-pointer transition-colors ${
+                      mapFocused
+                        ? 'bg-amber-500/20 border-amber-400/60 text-amber-200 font-bold'
+                        : 'bg-slate-800/80 border-slate-700 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {mapFocused
+                      ? isPt
+                        ? '🔒 Zoom no Scroll ATIVO'
+                        : '🔒 Scroll Zoom ON'
+                      : isPt
+                      ? 'Clique no mapa p/ Zoom'
+                      : 'Click map to Zoom'}
+                  </button>
                 </div>
                 <div className="flex items-center gap-1">
                   <button
@@ -687,7 +774,6 @@ export const SitePlannerPanel: React.FC = () => {
               <svg
                 ref={svgRef}
                 viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
-                onWheel={handleWheel}
                 onPointerDown={handleSvgPointerDown}
                 onPointerMove={handleSvgPointerMove}
                 onPointerUp={handleSvgPointerUp}
@@ -945,6 +1031,15 @@ export const SitePlannerPanel: React.FC = () => {
                   </text>
                 </g>
               </svg>
+
+              {/* Subtle hint pill when scrolling over unfocused map */}
+              {scrollHint && !mapFocused && (
+                <div className="absolute top-12 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full bg-[#0b1118]/95 border border-amber-400/60 text-amber-200 text-xs font-mono font-semibold shadow-2xl pointer-events-none">
+                  {isPt
+                    ? '👆 Clique no mapa (ou Ctrl + scroll) para dar zoom'
+                    : '👆 Click the map (or Ctrl + scroll) to zoom'}
+                </div>
+              )}
 
               {/* Floating Hover Node Telemetry Bar at bottom-left of Map */}
               {hoveredNode && (
