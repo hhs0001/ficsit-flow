@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
+  ArrowLeftRight,
   ArrowRight,
   Box,
   CheckSquare,
@@ -14,6 +15,7 @@ import {
   Minimize2,
   Package,
   RotateCcw,
+  X,
   Zap,
   ZoomIn,
   ZoomOut,
@@ -24,6 +26,7 @@ import { computeMacroLayout, type MacroGraphLayout } from '../engine/macroLayout
 import { routeCrossSectionBelts } from '../engine/crossSectionRouter';
 import { calculateFactoryFootprintAndBom } from '../engine/footprint';
 import { generateBuildGuideSteps } from '../engine/buildGuide';
+import { exportFullFactoryBlueprintsZip } from '../engine/blueprintExporter';
 import { usePlannerStore, type LayerFilter } from '../store/usePlannerStore';
 import type { SolveResult, SolvedNode } from '../types/game';
 import { ItemGlyph, ItemIcon, MachineGlyph } from './GameIcon';
@@ -115,6 +118,12 @@ function getMachineVisualMeta(
       accent: '#a855f7',
       bg: 'rgba(168, 85, 247, 0.16)',
       shortName: isPt ? 'EXTRATOR ÓLEO' : 'OIL PUMP',
+    };
+  if (machineId.includes('FrackingSmasher'))
+    return {
+      accent: '#2dd4bf',
+      bg: 'rgba(45, 212, 191, 0.18)',
+      shortName: isPt ? 'PRESSURIZADOR' : 'PRESSURIZER',
     };
   if (machineId.includes('Smelter'))
     return {
@@ -250,6 +259,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
     setHighlightedItemId,
     setNodeClockOverride,
     setNodeSomersloopOverride,
+    swapRecipeOnCanvas,
     toggleBuiltCheck,
     updateActiveFactory,
   } = usePlannerStore();
@@ -263,9 +273,20 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
   const [transform, setTransform] = useState({ x: 32, y: 32, scale: 0.95 });
   const [dragging, setDragging] = useState(false);
   const dragStart = useRef({ mx: 0, my: 0, tx: 0, ty: 0 });
+  const touchState = useRef<{
+    mode: 'none' | 'pan' | 'pinch';
+    x: number;
+    y: number;
+    tx: number;
+    ty: number;
+    dist: number;
+    scale: number;
+  }>({ mode: 'none', x: 0, y: 0, tx: 0, ty: 0, dist: 0, scale: 1 });
   const [checklistMode, setChecklistMode] = useState(false);
   const [buildDrawerOpen, setBuildDrawerOpen] = useState(false);
   const [previewBpNode, setPreviewBpNode] = useState<SolvedNode | null>(null);
+  const [swapRecipeNode, setSwapRecipeNode] = useState<SolvedNode | null>(null);
+  const [exportingAllZip, setExportingAllZip] = useState(false);
   const [hoveredLaneKey, setHoveredLaneKey] = useState<string | null>(null);
 
   // Build deterministic Smart Manifold OR Load Balancer layouts for all nodes
@@ -366,6 +387,91 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
   };
 
   const onMouseUp = () => setDragging(false);
+
+  // Touch support: 1-finger pan + 2-finger pinch-to-zoom for mobile/tablet!
+  const onTouchStart = (e: React.TouchEvent) => {
+    if ((e.target as HTMLElement).closest('button, input, select')) return;
+    if (e.touches.length === 1) {
+      const t0 = e.touches[0];
+      touchState.current = {
+        mode: 'pan',
+        x: t0.clientX,
+        y: t0.clientY,
+        tx: transform.x,
+        ty: transform.y,
+        dist: 0,
+        scale: transform.scale,
+      };
+    } else if (e.touches.length === 2) {
+      const [t0, t1] = [e.touches[0], e.touches[1]];
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const midX = (t0.clientX + t1.clientX) / 2;
+      const midY = (t0.clientY + t1.clientY) / 2;
+      touchState.current = {
+        mode: 'pinch',
+        x: midX,
+        y: midY,
+        tx: transform.x,
+        ty: transform.y,
+        dist: Math.max(1, dist),
+        scale: transform.scale,
+      };
+    }
+  };
+
+  const onTouchMove = (e: React.TouchEvent) => {
+    if (touchState.current.mode === 'pan' && e.touches.length === 1) {
+      const t0 = e.touches[0];
+      const dx = t0.clientX - touchState.current.x;
+      const dy = t0.clientY - touchState.current.y;
+      setTransform((prev) => ({
+        ...prev,
+        x: touchState.current.tx + dx,
+        y: touchState.current.ty + dy,
+      }));
+    } else if (touchState.current.mode === 'pinch' && e.touches.length === 2) {
+      const [t0, t1] = [e.touches[0], e.touches[1]];
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const mx = (t0.clientX + t1.clientX) / 2 - rect.left;
+      const my = (t0.clientY + t1.clientY) / 2 - rect.top;
+      const nextScale = Math.max(
+        0.08,
+        Math.min(2.4, touchState.current.scale * (dist / touchState.current.dist))
+      );
+      const ratio = nextScale / touchState.current.scale;
+      setTransform({
+        scale: nextScale,
+        x: mx - (mx - touchState.current.tx) * ratio,
+        y: my - (my - touchState.current.ty) * ratio,
+      });
+    }
+  };
+
+  const onTouchEnd = () => {
+    touchState.current.mode = 'none';
+  };
+
+  const handleExportAllBlueprintsZip = async () => {
+    if (!solveResult || solveResult.nodes.length === 0 || exportingAllZip) return;
+    setExportingAllZip(true);
+    try {
+      const { blob, fileName } = await exportFullFactoryBlueprintsZip(
+        solveResult.nodes,
+        profile,
+        activeFactory.name
+      );
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setExportingAllZip(false);
+    }
+  };
 
   const buildCleanExportSvg = (): string | null => {
     if (!svgRef.current) return null;
@@ -521,7 +627,10 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
         onMouseMove={onMouseMove}
         onMouseUp={onMouseUp}
         onMouseLeave={onMouseUp}
-        className={`flex-1 relative overflow-hidden blueprint-grid select-none ${
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={onTouchEnd}
+        className={`flex-1 relative overflow-hidden blueprint-grid select-none touch-none ${
           dragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
       >
@@ -671,6 +780,19 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
             >
               <ImageIcon className="w-3.5 h-3.5 text-sky-400" />
               <span>PNG</span>
+            </button>
+            <button
+              onClick={handleExportAllBlueprintsZip}
+              disabled={exportingAllZip}
+              className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-mono font-semibold text-emerald-200 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 cursor-pointer disabled:opacity-50"
+              title={
+                isPt
+                  ? 'Baixar TODOS os blocos desta fábrica numerados em um único pacote .zip (.sbp + .sbpcfg)'
+                  : 'Download ALL factory blocks as numbered .sbp + .sbpcfg modules in one ZIP'
+              }
+            >
+              <Download className="w-3.5 h-3.5 text-emerald-400" />
+              <span>{exportingAllZip ? '...' : '.sbp ZIP'}</span>
             </button>
           </div>
         </div>
@@ -894,6 +1016,20 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                                 )}
                               </select>
                             )}
+
+                          {!solvedNode.isExtractorNode && !solvedNode.isPowerNode && (
+                            <button
+                              onClick={() => setSwapRecipeNode(solvedNode)}
+                              title={
+                                isPt
+                                  ? 'Trocar receita deste item (padrão ou alternativas ★) direto aqui!'
+                                  : 'Swap recipe for this item (default or alternates ★) inline!'
+                              }
+                              className="px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/40 text-[10px] font-mono text-amber-200 flex items-center gap-0.5 cursor-pointer"
+                            >
+                              <ArrowLeftRight className="w-2.5 h-2.5" />
+                            </button>
+                          )}
 
                           <button
                             onClick={() => setPreviewBpNode(solvedNode)}
@@ -2231,6 +2367,107 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
         locale={locale}
         onClose={() => setPreviewBpNode(null)}
       />
+
+      {/* Inline Quick Recipe Swapper Modal (triggered from ⇄ on any section header!) */}
+      {swapRecipeNode && (() => {
+        const currentRec = GAME_DATA.recipes[swapRecipeNode.recipeId];
+        const primaryOutId = swapRecipeNode.outputs[0]?.itemId;
+        const primaryItem = primaryOutId ? GAME_DATA.items[primaryOutId] : undefined;
+        const candidates = Object.values(GAME_DATA.recipes)
+          .filter(
+            (r) =>
+              !r.isPowerRecipe &&
+              primaryOutId &&
+              r.outputs.some((o) => o.itemId === primaryOutId)
+          )
+          .sort((a, b) => Number(a.isAlternate) - Number(b.isAlternate) || a.tier - b.tier);
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setSwapRecipeNode(null)}
+          >
+            <div
+              className="w-full max-w-lg bg-[#101722] border border-slate-700 rounded-xl shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2 bg-[#0c121a]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ArrowLeftRight className="w-4 h-4 text-amber-400 shrink-0" />
+                  <h3 className="text-sm font-bold text-slate-100 truncate">
+                    {isPt
+                      ? `Trocar Receita — ${t(primaryItem?.name, locale)}`
+                      : `Swap Recipe — ${t(primaryItem?.name, locale)}`}
+                  </h3>
+                </div>
+                <button
+                  onClick={() => setSwapRecipeNode(null)}
+                  className="p-1 text-slate-400 hover:text-slate-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-3 space-y-2 max-h-[65vh] overflow-y-auto">
+                {candidates.map((rec) => {
+                  const isCurrent = rec.id === currentRec?.id;
+                  const mach = GAME_DATA.machines[rec.machineId];
+                  const unlocked =
+                    !rec.isAlternate || profile.unlockedAlternates.includes(rec.id);
+                  return (
+                    <button
+                      key={rec.id}
+                      disabled={isCurrent}
+                      onClick={() => {
+                        swapRecipeOnCanvas(swapRecipeNode.recipeId, rec.id, rec.isAlternate);
+                        setSwapRecipeNode(null);
+                      }}
+                      className={`w-full text-left p-3 rounded-lg border transition-colors ${
+                        isCurrent
+                          ? 'bg-amber-500/15 border-amber-500/60 cursor-default'
+                          : 'bg-slate-900/90 border-slate-800 hover:border-amber-500/50 hover:bg-slate-800/80 cursor-pointer'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-100">
+                          {rec.isAlternate ? '★ ' : ''}
+                          {t(rec.name, locale)}
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0 text-[10px] font-mono">
+                          <span className="text-slate-400">{t(mach?.name, locale)}</span>
+                          {isCurrent ? (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 font-bold">
+                              {isPt ? 'ATUAL' : 'ACTIVE'}
+                            </span>
+                          ) : rec.isAlternate && !unlocked ? (
+                            <span className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-200">
+                              {isPt ? '+ Desbloquear ★' : '+ Unlock ★'}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px] font-mono text-slate-400">
+                        <span>
+                          {rec.inputs
+                            .map((i) => `${i.perMinute}/m ${t(GAME_DATA.items[i.itemId]?.name, locale)}`)
+                            .join(' + ')}
+                        </span>
+                        <span className="text-amber-400">→</span>
+                        <span className="text-emerald-300 font-semibold">
+                          {rec.outputs
+                            .map((o) => `${o.perMinute}/m ${t(GAME_DATA.items[o.itemId]?.name, locale)}`)
+                            .join(' + ')}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

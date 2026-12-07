@@ -11,9 +11,14 @@ import type {
 } from '../types/game';
 import { createProfileForPhase } from '../data/gameData';
 
-export type ActiveTab = 'diagram' | 'progression' | 'guide' | 'footprint' | 'compare';
+export type ActiveTab = 'diagram' | 'site' | 'progression' | 'guide' | 'footprint' | 'compare';
 export type LayerFilter = 'all' | 'solids' | 'fluids' | 'power';
 export type QuickAddKind = 'target-exact' | 'target-max' | 'power' | 'limit' | 'external';
+
+interface HistorySnapshot {
+  factories: FactoryConfig[];
+  activeFactoryId: string;
+}
 
 interface PlannerState {
   locale: Locale;
@@ -29,11 +34,18 @@ interface PlannerState {
   highlightedItemId: string | null;
   quickAddOpen: boolean;
   quickAddKind: QuickAddKind;
+  mobileSidebarOpen: boolean;
+  undoStack: HistorySnapshot[];
+  redoStack: HistorySnapshot[];
 
   // Actions
   setLocale: (locale: Locale) => void;
   setActiveTab: (tab: ActiveTab) => void;
   setQuickAddOpen: (open: boolean, kind?: QuickAddKind) => void;
+  setMobileSidebarOpen: (open: boolean) => void;
+  undo: () => void;
+  redo: () => void;
+  swapRecipeOnCanvas: (currentRecipeId: string, nextRecipeId: string, isAlternate: boolean) => void;
   setLayerFilter: (filter: LayerFilter) => void;
   setFlowDirection: (dir: 'RIGHT' | 'DOWN') => void;
   setHighlightedItemId: (itemId: string | null) => void;
@@ -74,9 +86,11 @@ interface PlannerState {
   resetOptimizerOverrides: () => void;
   toggleBuiltCheck: (key: string) => void;
 
-  // Project Import / Export
+  // Project Import / Export & Shareable URL
   exportProjectJson: () => string;
   importProjectJson: (json: string) => boolean;
+  exportShareUrl: () => string;
+  importShareHash: (hash: string) => boolean;
 }
 
 const DEFAULT_FACTORIES: FactoryConfig[] = [
@@ -178,6 +192,9 @@ export const usePlannerStore = create<PlannerState>()(
       highlightedItemId: null,
       quickAddOpen: false,
       quickAddKind: 'target-exact',
+      mobileSidebarOpen: false,
+      undoStack: [],
+      redoStack: [],
 
       setLocale: (locale) => set({ locale }),
       setActiveTab: (activeTab) => set({ activeTab }),
@@ -186,6 +203,65 @@ export const usePlannerStore = create<PlannerState>()(
           quickAddOpen,
           quickAddKind: kind ?? s.quickAddKind,
         })),
+      setMobileSidebarOpen: (mobileSidebarOpen) => set({ mobileSidebarOpen }),
+
+      undo: () =>
+        set((s) => {
+          if (s.undoStack.length === 0) return s;
+          const prev = s.undoStack[s.undoStack.length - 1];
+          const current: HistorySnapshot = {
+            factories: s.factories,
+            activeFactoryId: s.activeFactoryId,
+          };
+          return {
+            factories: prev.factories,
+            activeFactoryId: prev.activeFactoryId,
+            undoStack: s.undoStack.slice(0, -1),
+            redoStack: [...s.redoStack.slice(-24), current],
+          };
+        }),
+
+      redo: () =>
+        set((s) => {
+          if (s.redoStack.length === 0) return s;
+          const next = s.redoStack[s.redoStack.length - 1];
+          const current: HistorySnapshot = {
+            factories: s.factories,
+            activeFactoryId: s.activeFactoryId,
+          };
+          return {
+            factories: next.factories,
+            activeFactoryId: next.activeFactoryId,
+            redoStack: s.redoStack.slice(0, -1),
+            undoStack: [...s.undoStack.slice(-24), current],
+          };
+        }),
+
+      swapRecipeOnCanvas: (currentRecipeId, nextRecipeId, isAlternate) =>
+        set((s) => {
+          if (currentRecipeId === nextRecipeId) return s;
+          const nextUnlocked =
+            isAlternate && !s.profile.unlockedAlternates.includes(nextRecipeId)
+              ? [...s.profile.unlockedAlternates, nextRecipeId]
+              : s.profile.unlockedAlternates;
+          const nextDisabled = Array.from(
+            new Set([
+              ...s.profile.disabledRecipes.filter((id) => id !== nextRecipeId),
+              currentRecipeId,
+            ])
+          );
+          const nextExpanded = s.expandedNodeIds.includes(currentRecipeId)
+            ? [...s.expandedNodeIds.filter((id) => id !== currentRecipeId), nextRecipeId]
+            : s.expandedNodeIds;
+          return {
+            profile: {
+              ...s.profile,
+              unlockedAlternates: nextUnlocked,
+              disabledRecipes: nextDisabled,
+            },
+            expandedNodeIds: nextExpanded,
+          };
+        }),
       setLayerFilter: (layerFilter) => set({ layerFilter }),
       setFlowDirection: (flowDirection) => set({ flowDirection }),
       setHighlightedItemId: (highlightedItemId) => set({ highlightedItemId }),
@@ -289,9 +365,17 @@ export const usePlannerStore = create<PlannerState>()(
         }),
 
       updateActiveFactory: (updater) =>
-        set((s) => ({
-          factories: s.factories.map((f) => (f.id === s.activeFactoryId ? updater(f) : f)),
-        })),
+        set((s) => {
+          const prevSnap: HistorySnapshot = {
+            factories: s.factories,
+            activeFactoryId: s.activeFactoryId,
+          };
+          return {
+            factories: s.factories.map((f) => (f.id === s.activeFactoryId ? updater(f) : f)),
+            undoStack: [...s.undoStack.slice(-24), prevSnap],
+            redoStack: [],
+          };
+        }),
 
       setSolveResult: (factoryId, res) =>
         set((s) => ({ solveResults: { ...s.solveResults, [factoryId]: res } })),
@@ -408,6 +492,52 @@ export const usePlannerStore = create<PlannerState>()(
             activeFactoryId: parsed.activeFactoryId || parsed.factories[0].id,
             expandedNodeIds: [],
           });
+          return true;
+        } catch {
+          return false;
+        }
+      },
+
+      exportShareUrl: () => {
+        const { profile, factories, activeFactoryId, locale } = get();
+        const active = factories.find((f) => f.id === activeFactoryId) ?? factories[0];
+        const payload = { v: 1, locale, profile, factory: active };
+        const json = JSON.stringify(payload);
+        const bytes = new TextEncoder().encode(json);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        const b64 = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        const base =
+          typeof window !== 'undefined'
+            ? `${window.location.origin}${window.location.pathname}`
+            : 'https://ficsit-flow.freecorps.workers.dev/';
+        return `${base}#f=${b64}`;
+      },
+
+      importShareHash: (hash) => {
+        try {
+          const match = hash.match(/#f=([A-Za-z0-9_-]+)/);
+          if (!match) return false;
+          let b64 = match[1].replace(/-/g, '+').replace(/_/g, '/');
+          while (b64.length % 4 !== 0) b64 += '=';
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const json = new TextDecoder().decode(bytes);
+          const parsed = JSON.parse(json);
+          if (!parsed?.factory || !parsed?.profile) return false;
+          const importedFac: FactoryConfig = {
+            ...parsed.factory,
+            id: `fac-shared-${Date.now()}`,
+          };
+          set((s) => ({
+            locale: parsed.locale ?? s.locale,
+            profile: { ...s.profile, ...parsed.profile },
+            factories: [importedFac, ...s.factories],
+            activeFactoryId: importedFac.id,
+            activeTab: 'diagram',
+            expandedNodeIds: [],
+          }));
           return true;
         } catch {
           return false;

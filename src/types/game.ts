@@ -126,6 +126,9 @@ export interface ProgressionProfile {
   maxClockPercent: number; // 100..250
   allowSomersloops: boolean;
   maxSomersloops: number;
+  /** Alien Power Augmenters built on the save's global power grid (+500 MW + 10% or +30% each) */
+  alienPowerAugmenters?: number;
+  alienPowerMatrixFueled?: boolean;
   unlockedAlternates: string[]; // recipe IDs
   disabledRecipes: string[]; // explicitly turned off
 }
@@ -161,6 +164,32 @@ export interface ResourceLimit {
   fromFactoryId?: string;
 }
 
+export type TransportMode = 'auto' | 'belt' | 'tractor' | 'truck' | 'train' | 'drone';
+
+export interface SiteClusterNode {
+  id: string;
+  itemId: string;
+  label: string;
+  /** X position in real meters on the 2D site planner grid */
+  xMeters: number;
+  /** Y position in real meters on the 2D site planner grid */
+  yMeters: number;
+  /** Elevation difference in meters relative to factory (for pipe headlift calculation) */
+  elevationMeters?: number;
+  /** Rate per minute (overrides or supplements solveResult rate if manually created) */
+  ratePerMin?: number;
+  /** Preferred transport mode for this cluster -> factory leg */
+  transportMode: TransportMode;
+}
+
+export interface FactorySitePlan {
+  factoryX: number; // meters
+  factoryY: number; // meters
+  clusters: SiteClusterNode[];
+  /** Optional custom drone fuel itemId (defaults to Desc_Battery_C) */
+  droneFuelItemId?: string;
+}
+
 export interface FactoryConfig {
   id: string;
   name: string;
@@ -170,6 +199,8 @@ export interface FactoryConfig {
   externalInputs: { itemId: string; ratePerMin: number; sourceFactoryId?: string }[];
   objective: OptimizeObjective;
   autoUnderclock: boolean;
+  /** When true, forces 0 leftover Uranium Waste (auto-reprocesses to Plutonium/Ficsonium!) */
+  zeroNuclearWaste?: boolean;
   manifoldStyle: 'manifold' | 'balancer';
   /** Per-node clock overrides (recipeId -> clockPercent) */
   clockOverrides: Record<string, number>;
@@ -177,6 +208,8 @@ export interface FactoryConfig {
   somersloopOverrides: Record<string, number>;
   /** Checked machines / rows for construction checklist */
   builtChecklist: Record<string, boolean>;
+  /** Interactive 2D Factory Site & Transport Plan (distances, throughput, optimal middle-ground) */
+  sitePlan?: FactorySitePlan;
 }
 
 export interface SolvedMachineInstance {
@@ -239,6 +272,10 @@ export interface SolveResult {
   finalOutputs: { itemId: string; ratePerMin: number }[];
   byproducts: { itemId: string; ratePerMin: number }[];
   totalPowerConsumptionMW: number;
+  /** Peak MW draw when variable-power machines (Particle Accelerator, Converter, Quantum Encoder) hit max cycle */
+  peakPowerConsumptionMW: number;
+  /** Recommended Power Storages (100 MW max discharge each) to absorb variable-power peaks */
+  recommendedBatteries: number;
   totalPowerProductionMW: number;
   netPowerMW: number;
   totalMachines: number;

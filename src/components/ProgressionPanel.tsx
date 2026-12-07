@@ -354,6 +354,60 @@ export const ProgressionPanel: React.FC<ProgressionPanelProps> = ({ solveResult 
                 className="w-full accent-sky-400 cursor-pointer"
               />
             )}
+
+            {/* Alien Power Augmenter (Satisfactory 1.0/1.1 Global Grid Boost) */}
+            <div className="pt-2.5 mt-1 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs text-purple-200">
+                <span className="font-semibold">
+                  ⚡ {isPt ? 'Alien Power Augmenter (Rede Global):' : 'Alien Power Augmenter (Global Grid):'}
+                </span>
+                <div className="flex items-center rounded border border-purple-500/40 bg-slate-950 overflow-hidden font-mono">
+                  <button
+                    onClick={() =>
+                      setProfile({
+                        alienPowerAugmenters: Math.max(0, (profile.alienPowerAugmenters ?? 0) - 1),
+                      })
+                    }
+                    className="px-2 py-0.5 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                  >
+                    −
+                  </button>
+                  <span className="px-2.5 text-purple-200 font-bold">
+                    {profile.alienPowerAugmenters ?? 0}×
+                  </span>
+                  <button
+                    onClick={() =>
+                      setProfile({
+                        alienPowerAugmenters: Math.min(10, (profile.alienPowerAugmenters ?? 0) + 1),
+                      })
+                    }
+                    className="px-2 py-0.5 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                  >
+                    +
+                  </button>
+                </div>
+                {(profile.alienPowerAugmenters ?? 0) > 0 && (
+                  <span className="text-[11px] font-mono text-emerald-300">
+                    +{(profile.alienPowerAugmenters ?? 0) * 500} MW & +
+                    {(profile.alienPowerAugmenters ?? 0) * (profile.alienPowerMatrixFueled ? 30 : 10)}%
+                  </span>
+                )}
+              </div>
+
+              {(profile.alienPowerAugmenters ?? 0) > 0 && (
+                <label className="flex items-center gap-1.5 text-xs text-purple-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(profile.alienPowerMatrixFueled)}
+                    onChange={(e) => setProfile({ alienPowerMatrixFueled: e.target.checked })}
+                    className="accent-purple-400 w-3.5 h-3.5"
+                  />
+                  <span>
+                    {isPt ? 'Alimentado c/ Alien Power Matrix (+30%)' : 'Alien Power Matrix fueled (+30%)'}
+                  </span>
+                </label>
+              )}
+            </div>
           </div>
         </section>
 

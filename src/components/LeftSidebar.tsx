@@ -69,6 +69,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
     updateActiveFactory,
     setQuickAddOpen,
     setHighlightedItemId,
+    mobileSidebarOpen,
+    setMobileSidebarOpen,
   } = usePlannerStore();
 
   const isPt = locale === 'pt-BR';
@@ -162,8 +164,25 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
     }
   };
 
+  const hasNuclearTarget = activeFactory.targets.some(
+    (tg) => tg.kind === 'power' && tg.powerRecipeId?.includes('Nuclear')
+  );
+
   return (
-    <aside className="w-84 xl:w-96 shrink-0 border-r border-slate-800/90 bg-[#0d131b] flex flex-col overflow-hidden select-none">
+    <>
+      {mobileSidebarOpen && (
+        <div
+          onClick={() => setMobileSidebarOpen(false)}
+          className="fixed inset-0 z-30 bg-black/60 md:hidden"
+        />
+      )}
+      <aside
+        className={`${
+          mobileSidebarOpen
+            ? 'fixed inset-y-0 left-0 z-40 flex shadow-2xl'
+            : 'hidden md:flex'
+        } w-84 xl:w-96 shrink-0 border-r border-slate-800/90 bg-[#0d131b] flex-col overflow-hidden select-none`}
+      >
       {/* Factory Name Header */}
       <div className="p-3.5 border-b border-slate-800/80 flex items-center justify-between gap-2">
         {editingName ? (
@@ -756,13 +775,42 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
             />
           </label>
 
-          <button
-            onClick={() => setActiveTab('compare')}
-            className="w-full py-1.5 px-2.5 rounded-md bg-gradient-to-r from-purple-600/25 via-sky-600/25 to-amber-600/25 hover:from-purple-600/40 hover:to-amber-600/40 border border-purple-500/40 text-[11px] font-semibold text-purple-100 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-          >
-            <Wand2 className="w-3.5 h-3.5 text-purple-300" />
-            {isPt ? 'Otimizador de Shards, Loops & Alternativas' : 'Optimize Shards, Loops & Alternates'}
-          </button>
+          {(hasNuclearTarget || profile.maxTier >= 8) && (
+            <label className="flex items-center justify-between gap-2 text-xs text-emerald-300 cursor-pointer">
+              <span>{isPt ? '☢️ Lixo Nuclear Zero (Reprocessar)' : '☢️ Zero Nuclear Waste (Reprocess)'}</span>
+              <input
+                type="checkbox"
+                checked={Boolean(activeFactory.zeroNuclearWaste)}
+                onChange={(e) =>
+                  updateActiveFactory((f) => ({ ...f, zeroNuclearWaste: e.target.checked }))
+                }
+                className="accent-emerald-500 w-3.5 h-3.5"
+              />
+            </label>
+          )}
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              onClick={() => {
+                setMobileSidebarOpen(false);
+                setActiveTab('compare');
+              }}
+              className="py-1.5 px-2 rounded-md bg-gradient-to-r from-purple-600/25 to-sky-600/25 hover:from-purple-600/40 hover:to-sky-600/40 border border-purple-500/40 text-[10.5px] font-semibold text-purple-100 flex items-center justify-center gap-1 cursor-pointer transition-colors"
+            >
+              <Wand2 className="w-3 h-3 text-purple-300 shrink-0" />
+              <span>{isPt ? 'Shards & Loops' : 'Optimize'}</span>
+            </button>
+            <button
+              onClick={() => {
+                setMobileSidebarOpen(false);
+                setActiveTab('site');
+              }}
+              className="py-1.5 px-2 rounded-md bg-gradient-to-r from-amber-600/25 to-emerald-600/25 hover:from-amber-600/40 hover:to-emerald-600/40 border border-amber-500/40 text-[10.5px] font-semibold text-amber-100 flex items-center justify-center gap-1 cursor-pointer transition-colors"
+            >
+              <span>📍</span>
+              <span>{isPt ? 'Plano de Fábrica' : 'Site Plan'}</span>
+            </button>
+          </div>
         </section>
 
         {/* 5. LIVE TELEMETRY & RESOURCE NODE TRANSLATOR */}
@@ -784,6 +832,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
                 {solveResult.totalPowerProductionMW > 0 && (
                   <div className="text-[9.5px] font-mono text-slate-400 mt-0.5">
                     +{Math.round(solveResult.totalPowerProductionMW)} / -{Math.round(solveResult.totalPowerConsumptionMW)} MW
+                  </div>
+                )}
+                {solveResult.peakPowerConsumptionMW > solveResult.totalPowerConsumptionMW + 10 && (
+                  <div className="text-[9.5px] font-mono text-rose-300 mt-0.5">
+                    {isPt ? 'Pico:' : 'Peak:'} {Math.round(solveResult.peakPowerConsumptionMW)} MW
+                    {solveResult.recommendedBatteries > 0
+                      ? ` · 🔋${solveResult.recommendedBatteries}`
+                      : ''}
                   </div>
                 )}
               </div>
@@ -931,5 +987,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
         )}
       </div>
     </aside>
+    </>
   );
 };

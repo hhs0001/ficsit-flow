@@ -1,16 +1,22 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  Check,
   Compass,
   Copy,
   Download,
   Factory,
   GitCompare,
   Layers,
+  Menu,
+  Navigation,
   Plus,
+  Redo2,
   Ruler,
   Search,
+  Share2,
   Sliders,
   Trash2,
+  Undo2,
   Upload,
   Zap,
 } from 'lucide-react';
@@ -33,24 +39,47 @@ export const TopBar: React.FC = () => {
     setQuickAddOpen,
     exportProjectJson,
     importProjectJson,
+    exportShareUrl,
+    undo,
+    redo,
+    undoStack,
+    redoStack,
+    mobileSidebarOpen,
+    setMobileSidebarOpen,
   } = usePlannerStore();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   const isPt = locale === 'pt-BR';
 
-  // Global save energy balance across all factories
-  const globalProdMW = Object.values(solveResults).reduce((s, r) => s + (r?.totalPowerProductionMW ?? 0), 0);
+  // Global save energy balance across all factories (including Alien Power Augmenter boost!)
+  const baseProdMW = Object.values(solveResults).reduce((s, r) => s + (r?.totalPowerProductionMW ?? 0), 0);
+  const augmenters = profile.alienPowerAugmenters ?? 0;
+  const augBoostPct = augmenters * (profile.alienPowerMatrixFueled ? 0.3 : 0.1);
+  const globalProdMW = (baseProdMW + augmenters * 500) * (1 + augBoostPct);
   const globalConsMW = Object.values(solveResults).reduce((s, r) => s + (r?.totalPowerConsumptionMW ?? 0), 0);
   const globalNetMW = globalProdMW - globalConsMW;
 
   const tabs: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'diagram', label: isPt ? 'Diagrama & Manifolds' : 'Diagram & Manifolds', icon: <Layers className="w-4 h-4" /> },
-    { id: 'progression', label: isPt ? 'Meu Progresso' : 'Progression', icon: <Sliders className="w-4 h-4" /> },
-    { id: 'guide', label: isPt ? 'Guia por Fase' : 'Phase Guide', icon: <Compass className="w-4 h-4" /> },
-    { id: 'footprint', label: isPt ? 'Tamanho, BOM & Blueprints' : 'Size, BOM & Blueprints', icon: <Ruler className="w-4 h-4" /> },
-    { id: 'compare', label: isPt ? 'Otimizar & Comparar' : 'Optimize & Compare', icon: <GitCompare className="w-4 h-4" /> },
+    { id: 'diagram', label: isPt ? 'Diagrama' : 'Diagram', icon: <Layers className="w-4 h-4" /> },
+    { id: 'site', label: isPt ? 'Plano de Fábrica' : 'Site Planner', icon: <Navigation className="w-4 h-4" /> },
+    { id: 'compare', label: isPt ? 'Otimizar & Comparar' : 'Optimize', icon: <GitCompare className="w-4 h-4" /> },
+    { id: 'footprint', label: isPt ? 'BOM & .sbp' : 'BOM & .sbp', icon: <Ruler className="w-4 h-4" /> },
+    { id: 'progression', label: isPt ? 'Progresso' : 'Profile', icon: <Sliders className="w-4 h-4" /> },
+    { id: 'guide', label: isPt ? 'Guia' : 'Guide', icon: <Compass className="w-4 h-4" /> },
   ];
+
+  const handleCopyShareLink = async () => {
+    const url = exportShareUrl();
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 1800);
+    } catch {
+      window.prompt(isPt ? 'Copie o link da fábrica:' : 'Copy factory link:', url);
+    }
+  };
 
   const handleExportProject = () => {
     const json = exportProjectJson();
@@ -78,7 +107,16 @@ export const TopBar: React.FC = () => {
     <header className="border-b border-slate-800/90 bg-[#0d131b] select-none shrink-0">
       {/* Row 1: Brand, Main Nav, Quick Search, Profile Badge, Actions */}
       <div className="h-12 px-3.5 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
+          {activeTab === 'diagram' && (
+            <button
+              onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)}
+              title={isPt ? 'Abrir/Fechar painel lateral' : 'Toggle sidebar'}
+              className="md:hidden p-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-200 cursor-pointer shrink-0"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+          )}
           <div className="flex items-center gap-2 shrink-0">
             <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center shadow-lg shadow-amber-500/20">
               <Factory className="w-4 h-4 text-slate-950 stroke-[2.5]" />
@@ -165,6 +203,42 @@ export const TopBar: React.FC = () => {
               {Math.round(globalNetMW)} MW
             </span>
           </div>
+
+          {/* Undo / Redo */}
+          <div className="hidden sm:flex items-center rounded-md border border-slate-800 bg-slate-900 overflow-hidden">
+            <button
+              onClick={undo}
+              disabled={undoStack.length === 0}
+              title={isPt ? 'Desfazer (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
+              className="p-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={redo}
+              disabled={redoStack.length === 0}
+              title={isPt ? 'Refazer (Ctrl+Y)' : 'Redo (Ctrl+Y)'}
+              className="p-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed border-l border-slate-800"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Share Factory Link */}
+          <button
+            onClick={handleCopyShareLink}
+            title={isPt ? 'Copiar link compartilhável desta fábrica' : 'Copy shareable factory link'}
+            className={`flex items-center gap-1 px-2 py-1.5 rounded-md border text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+              copiedLink
+                ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                : 'bg-slate-900 border-slate-800 hover:border-sky-500/50 text-slate-300 hover:text-sky-300'
+            }`}
+          >
+            {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
+            <span className="hidden 2xl:inline">
+              {copiedLink ? (isPt ? 'Copiado!' : 'Copied!') : isPt ? 'Compartilhar' : 'Share'}
+            </span>
+          </button>
 
           {/* Language Toggle */}
           <button

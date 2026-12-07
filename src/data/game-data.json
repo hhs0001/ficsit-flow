@@ -1,6 +1,6 @@
 {
   "version": "1.1",
-  "generatedAt": "2026-12-06T18:34:52.467Z",
+  "generatedAt": "2026-12-07T16:15:10.129Z",
   "items": {
     "Desc_LiquidOil_C": {
       "id": "Desc_LiquidOil_C",
@@ -11894,7 +11894,7 @@
       "powerConsumptionMW": 4,
       "powerProductionMW": 0,
       "powerExponent": 1.321929,
-      "somersloopSlots": 0,
+      "somersloopSlots": 1,
       "tier": 0,
       "dimensions": {
         "width": 6,
@@ -12621,6 +12621,50 @@
         {
           "itemId": "Desc_Rotor_C",
           "amount": 10
+        }
+      ]
+    },
+    "Build_FrackingSmasher_C": {
+      "id": "Build_FrackingSmasher_C",
+      "name": {
+        "en": "Resource Well Pressurizer",
+        "pt-BR": "Pressurizador de poço de recurso"
+      },
+      "category": "extractor",
+      "powerConsumptionMW": 150,
+      "powerProductionMW": 0,
+      "powerExponent": 1.321929,
+      "somersloopSlots": 0,
+      "tier": 8,
+      "dimensions": {
+        "width": 20,
+        "length": 20,
+        "height": 24,
+        "solidInputs": 0,
+        "fluidInputs": 0,
+        "solidOutputs": 0,
+        "fluidOutputs": 1
+      },
+      "buildCost": [
+        {
+          "itemId": "Desc_ModularFrameLightweight_C",
+          "amount": 10
+        },
+        {
+          "itemId": "Desc_ModularFrameHeavy_C",
+          "amount": 25
+        },
+        {
+          "itemId": "Desc_Motor_C",
+          "amount": 50
+        },
+        {
+          "itemId": "Desc_AluminumPlate_C",
+          "amount": 50
+        },
+        {
+          "itemId": "Desc_Rubber_C",
+          "amount": 100
         }
       ]
     }

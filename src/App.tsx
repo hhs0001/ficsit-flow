@@ -4,6 +4,7 @@ import { usePlannerStore } from './store/usePlannerStore';
 import { TopBar } from './components/TopBar';
 import { LeftSidebar } from './components/LeftSidebar';
 import { HybridCanvas } from './components/HybridCanvas';
+import { SitePlannerPanel } from './components/SitePlannerPanel';
 import { ProgressionPanel } from './components/ProgressionPanel';
 import { PhaseGuidePanel } from './components/PhaseGuidePanel';
 import { FootprintBomPanel } from './components/FootprintBomPanel';
@@ -18,9 +19,41 @@ export const App: React.FC = () => {
     activeFactoryId,
     solveResults,
     setSolveResult,
+    importShareHash,
+    undo,
+    redo,
   } = usePlannerStore();
 
   const [solving, setSolving] = useState(false);
+
+  // Auto-import shared factory URL (#f=...) on startup
+  useEffect(() => {
+    if (window.location.hash.startsWith('#f=')) {
+      const ok = importShareHash(window.location.hash);
+      if (ok) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Global Undo (Ctrl+Z) / Redo (Ctrl+Y or Ctrl+Shift+Z)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        redo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [undo, redo]);
 
   const activeFactory = factories.find((f) => f.id === activeFactoryId) ?? factories[0];
   const activeSolveResult = solveResults[activeFactory.id];
@@ -68,6 +101,7 @@ export const App: React.FC = () => {
             <HybridCanvas solveResult={activeSolveResult} />
           </>
         )}
+        {activeTab === 'site' && <SitePlannerPanel />}
         {activeTab === 'progression' && <ProgressionPanel solveResult={activeSolveResult} />}
         {activeTab === 'guide' && <PhaseGuidePanel />}
         {activeTab === 'footprint' && <FootprintBomPanel solveResult={activeSolveResult} />}

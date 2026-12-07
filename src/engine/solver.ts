@@ -368,6 +368,23 @@ export async function solveFactory(
     }
   }
 
+  // Zero Nuclear Waste constraint: force 0 leftover unsinkable radioactive waste/intermediates
+  // so HiGHS builds the full Plutonium Fuel Rod (AWESOME Sinkable!) or Ficsonium closed loop!
+  if (config.zeroNuclearWaste) {
+    const unsinkableNuclearIds = [
+      'Desc_NuclearWaste_C',
+      'Desc_NonFissibleUranium_C',
+      'Desc_PlutoniumPellet_C',
+      'Desc_PlutoniumCell_C',
+      'Desc_PlutoniumWaste_C',
+    ];
+    for (const nucId of unsinkableNuclearIds) {
+      if (surVar.has(nucId)) {
+        lines.push(` c${cIdx++}: 1 ${surVar.get(nucId)} = 0`);
+      }
+    }
+  }
+
   // Bounds
   lines.push('Bounds');
   for (const id of rawItemIds) {
@@ -425,6 +442,7 @@ export async function solveFactory(
 
   const nodes: SolvedNode[] = [];
   let totalPowerConsumptionMW = 0;
+  let peakPowerConsumptionMW = 0;
   let totalPowerProductionMW = 0;
   let totalMachines = 0;
   let totalPowerShards = 0;
@@ -468,8 +486,11 @@ export async function solveFactory(
       r.variablePowerMinMW !== undefined && r.variablePowerMaxMW !== undefined
         ? (r.variablePowerMinMW + r.variablePowerMaxMW) / 2
         : machine.powerConsumptionMW;
+    const peakBasePower =
+      r.variablePowerMaxMW !== undefined ? r.variablePowerMaxMW : basePower;
 
     let nodePowerCons = 0;
+    let nodePeakCons = 0;
     let nodePowerProd = 0;
     let nodeShards = 0;
     for (const clk of machineClocks) {
@@ -480,6 +501,13 @@ export async function solveFactory(
       } else {
         nodePowerCons += calculateSingleMachinePower(
           basePower,
+          machine.powerExponent,
+          clk,
+          loopsPerMachine,
+          machine.somersloopSlots
+        );
+        nodePeakCons += calculateSingleMachinePower(
+          peakBasePower,
           machine.powerExponent,
           clk,
           loopsPerMachine,
@@ -514,6 +542,7 @@ export async function solveFactory(
     });
 
     totalPowerConsumptionMW += nodePowerCons;
+    peakPowerConsumptionMW += nodePeakCons;
     totalPowerProductionMW += nodePowerProd;
     totalMachines += machineCount;
     totalPowerShards += nodeShards;
@@ -671,6 +700,7 @@ export async function solveFactory(
         });
 
         totalPowerConsumptionMW += extPowerCons;
+        peakPowerConsumptionMW += extPowerCons;
         totalMachines += instances.length;
         totalPowerShards += extShards;
         continue;
@@ -692,8 +722,10 @@ export async function solveFactory(
     } else if (rr.itemId === 'Desc_LiquidOil_C') {
       extMachineId = 'Build_OilPump_C';
       perMachineRate = Math.min(maxPipeCapForExt, 240);
+    } else if (rr.itemId === 'Desc_NitrogenGas_C') {
+      extMachineId = 'Build_FrackingSmasher_C';
+      perMachineRate = Math.min(maxPipeCapForExt, 600);
     } else if (it.form !== 'solid') {
-      // Nitrogen Gas / Fracking Extractor fallback
       continue;
     }
 
@@ -757,6 +789,7 @@ export async function solveFactory(
     });
 
     totalPowerConsumptionMW += extPowerCons;
+    peakPowerConsumptionMW += extPowerCons;
     totalMachines += extCount;
     totalPowerShards += extShards;
   }
@@ -937,6 +970,9 @@ export async function solveFactory(
     }
   }
 
+  const peakSwingMW = Math.max(0, peakPowerConsumptionMW - totalPowerConsumptionMW);
+  const recommendedBatteries = peakSwingMW > 25 ? Math.ceil(peakSwingMW / 100) : 0;
+
   return {
     status: 'optimal',
     nodes,
@@ -945,6 +981,8 @@ export async function solveFactory(
     finalOutputs,
     byproducts,
     totalPowerConsumptionMW: Number(totalPowerConsumptionMW.toFixed(2)),
+    peakPowerConsumptionMW: Number(peakPowerConsumptionMW.toFixed(2)),
+    recommendedBatteries,
     totalPowerProductionMW: Number(totalPowerProductionMW.toFixed(2)),
     netPowerMW: Number((totalPowerProductionMW - totalPowerConsumptionMW).toFixed(2)),
     totalMachines,
@@ -965,6 +1003,8 @@ function emptyResult(solveTimeMs: number): SolveResult {
     finalOutputs: [],
     byproducts: [],
     totalPowerConsumptionMW: 0,
+    peakPowerConsumptionMW: 0,
+    recommendedBatteries: 0,
     totalPowerProductionMW: 0,
     netPowerMW: 0,
     totalMachines: 0,

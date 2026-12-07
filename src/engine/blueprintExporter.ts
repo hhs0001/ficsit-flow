@@ -724,3 +724,63 @@ export async function exportBlueprintZip(
     meta,
   };
 }
+
+/**
+ * Exports ALL blocks of an entire factory as numbered .sbp + .sbpcfg blueprint modules
+ * inside a single downloadable ZIP archive, ordered in construction sequence!
+ */
+export async function exportFullFactoryBlueprintsZip(
+  nodes: SolvedNode[],
+  profile: ProgressionProfile,
+  factoryName: string
+): Promise<{ blob: Blob; fileName: string; exportedCount: number }> {
+  const zip = new JSZip();
+  const safeFactory = factoryName.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32) || 'FicsitFlow_Factory';
+  const manifestLines: string[] = [
+    `FicsitFlow Full Factory Blueprint Pack: ${factoryName}`,
+    `Blueprint Designer: Mk.${profile.blueprintDesignerMk}`,
+    `Belt Mk.${profile.maxBeltMk} | Pipe Mk.${profile.maxPipeMk}`,
+    '',
+    'Included Modules (Build Order):',
+  ];
+
+  // Order: extractors first -> manufacturing stages -> power generators
+  const ordered = [...nodes].sort((a, b) => {
+    const score = (n: SolvedNode) => (n.isExtractorNode ? 0 : n.isPowerNode ? 2 : 1);
+    return score(a) - score(b);
+  });
+
+  let exportedCount = 0;
+  for (let i = 0; i < ordered.length; i++) {
+    const node = ordered[i];
+    try {
+      const meta = await buildBlueprintForNode(node, profile);
+      const prefix = String(exportedCount + 1).padStart(2, '0');
+      const baseName = `${prefix}_${meta.blueprintName}`;
+      zip.file(`${baseName}.sbp`, meta.sbpBytes);
+      zip.file(`${baseName}.sbpcfg`, meta.sbpcfgBytes);
+      manifestLines.push(
+        `  ${prefix}. ${baseName}.sbp — ${meta.machinesIncluded}x per tile (${meta.tilesNeeded}x tile${meta.tilesNeeded > 1 ? 's' : ''} needed)`
+      );
+      exportedCount++;
+    } catch {
+      // Skip unsupported special machines without aborting the rest of the pack
+    }
+  }
+
+  manifestLines.push(
+    '',
+    'How to install in Satisfactory:',
+    '1. Extract all .sbp and .sbpcfg files into:',
+    '   %LOCALAPPDATA%\\FactoryGame\\Saved\\SaveGames\\blueprints\\<YourSessionName>\\',
+    '2. Reload your save and place each numbered module from Build Menu -> Blueprints.'
+  );
+  zip.file('README_INSTALL.txt', manifestLines.join('\r\n'));
+
+  const blob = await zip.generateAsync({ type: 'blob' });
+  return {
+    blob,
+    fileName: `${safeFactory}_ALL_BLUEPRINTS.zip`,
+    exportedCount,
+  };
+}

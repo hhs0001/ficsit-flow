@@ -157,6 +157,21 @@ const BUILDING_DIMENSIONS: Record<string, BuildingDimensions> = {
   Build_MinerMk3_C: { width: 6, length: 14, height: 18, solidInputs: 0, fluidInputs: 0, solidOutputs: 1, fluidOutputs: 0 },
   Build_OilPump_C: { width: 12, length: 20, height: 20, solidInputs: 0, fluidInputs: 0, solidOutputs: 0, fluidOutputs: 1 },
   Build_WaterPump_C: { width: 20, length: 20, height: 26, solidInputs: 0, fluidInputs: 0, solidOutputs: 0, fluidOutputs: 1 },
+  Build_FrackingSmasher_C: { width: 20, length: 20, height: 24, solidInputs: 0, fluidInputs: 0, solidOutputs: 0, fluidOutputs: 1 },
+};
+
+// Verified Satisfactory 1.0/1.1 Somersloop slot counts (fallback when Docs.json inherits from C++ base)
+const SOMERSLOOP_SLOT_FALLBACK: Record<string, number> = {
+  Build_SmelterMk1_C: 1,
+  Build_ConstructorMk1_C: 1,
+  Build_FoundryMk1_C: 2,
+  Build_AssemblerMk1_C: 2,
+  Build_OilRefinery_C: 2,
+  Build_Converter_C: 2,
+  Build_ManufacturerMk1_C: 4,
+  Build_Blender_C: 4,
+  Build_HadronCollider_C: 4,
+  Build_QuantumEncoder_C: 4,
 };
 
 function tierToPhase(tier: number): number {
@@ -313,7 +328,10 @@ function buildGameData(): GameData {
       powerConsumptionMW,
       powerProductionMW,
       powerExponent: Number(c.mPowerConsumptionExponent ?? 1.321928),
-      somersloopSlots: Number(c.mProductionShardSlotSize ?? 0),
+      somersloopSlots: Math.max(
+        Number(c.mProductionShardSlotSize ?? 0),
+        SOMERSLOOP_SLOT_FALLBACK[id] ?? 0
+      ),
       tier: buildingTier.get(id) ?? 0,
       dimensions: BUILDING_DIMENSIONS[id],
       buildCost: getBuildCost(id),
@@ -331,6 +349,7 @@ function buildGameData(): GameData {
   for (const c of [
     ...getClasses(enGroups, 'FGBuildableResourceExtractor'),
     ...getClasses(enGroups, 'FGBuildableWaterPump'),
+    ...getClasses(enGroups, 'FGBuildableFrackingActivator'),
   ])
     addMachine(c, 'extractor');
 
