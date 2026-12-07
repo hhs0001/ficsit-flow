@@ -565,11 +565,20 @@ export function auditBlueprintClipping(
     }
   }
 
-  // 5. Belt/Pipe vs Belt/Pipe overlap (different items crossing/overlapping at same Z height!)
+  // 5. Belt/Pipe vs Belt/Pipe overlap (different items crossing/overlapping at same Z height!) + Conduit Roof Check!
   for (let i = 0; i < conduits.length; i++) {
     const a = conduits[i];
     const aMinZ = Math.min(a.z1, a.z2);
     const aMaxZ = Math.max(a.z1, a.z2);
+
+    const fl = floors[a.floorIndex];
+    if (fl && a.floorIndex < floors.length - 1) {
+      const nextFloorSlabBottom = fl.zBaseMeters + fl.floorHeightMeters - 0.55;
+      if (aMaxZ > nextFloorSlabBottom - 0.1) {
+        roofOverlaps++;
+      }
+    }
+
     for (let j = i + 1; j < conduits.length; j++) {
       const b = conduits[j];
       if (a.floorIndex !== b.floorIndex) continue;
@@ -707,11 +716,28 @@ export function planFactoryBlueprint(
     maxNeededW = Math.max(maxNeededW, m.dimensions.width);
     maxNeededL = Math.max(maxNeededL, m.dimensions.length);
   }
-  const primaryFinal = solveResult.finalOutputs[0];
-  const hasOutputStorage =
-    options.includeOutputStorage &&
-    Boolean(primaryFinal) &&
-    (GAME_DATA.items[primaryFinal.itemId]?.form ?? 'solid') === 'solid';
+  const finalOutputsList = solveResult.finalOutputs;
+  const solidFinalOutputs = finalOutputsList.filter(
+    (fo) => (GAME_DATA.items[fo.itemId]?.form ?? 'solid') === 'solid'
+  );
+  const hasOutputStorage = options.includeOutputStorage && solidFinalOutputs.length > 0;
+
+  // Collect ALL external inputs needed: raw mined resources (when not including extractors) + imported EXT: belts!
+  const allFactoryInputsMap = new Map<string, number>();
+  if (!options.includeExtractors) {
+    for (const rr of solveResult.rawResources) {
+      allFactoryInputsMap.set(rr.itemId, (allFactoryInputsMap.get(rr.itemId) ?? 0) + rr.ratePerMin);
+    }
+  }
+  for (const edge of solveResult.edges) {
+    if (edge.fromNodeId.startsWith('EXT:')) {
+      allFactoryInputsMap.set(edge.itemId, (allFactoryInputsMap.get(edge.itemId) ?? 0) + edge.ratePerMin);
+    }
+  }
+  const allFactoryInputs = Array.from(allFactoryInputsMap.entries()).map(([itemId, ratePerMin]) => ({
+    itemId,
+    ratePerMin,
+  }));
 
   const storageClass =
     profile.maxTier >= 4 ? 'Build_StorageContainerMk2_C' : 'Build_StorageContainerMk1_C';
@@ -745,6 +771,7 @@ export function planFactoryBlueprint(
   interface StageUnit {
     node?: SolvedNode;
     isStorageUnit?: boolean;
+    storageItemId?: string;
     recipeId: string;
     machineId: string;
     machineW: number;
@@ -772,21 +799,19 @@ export function planFactoryBlueprint(
 
   const allRowItems: RowPlacementItem[] = [];
 
-  // In noClipping + vertical mode, reserve the Output Storage Container on Floor 0 first so it's
-  // right at ground level AND guaranteed 0% overlap with all production machines!
-  const buildStorageRowItem = (): RowPlacementItem => {
-    const outItem = primaryFinal ? GAME_DATA.items[primaryFinal.itemId] : undefined;
+  // In noClipping mode, reserve 1 clean Output Storage Container for EVERY solid final output!
+  const buildStorageRowItem = (fo: { itemId: string; ratePerMin: number }, stIdx: number): RowPlacementItem => {
+    const outItem = GAME_DATA.items[fo.itemId];
     const stUnit: StageUnit = {
       isStorageUnit: true,
-      recipeId: 'STORAGE_OUT',
+      storageItemId: fo.itemId,
+      recipeId: `STORAGE_OUT_${stIdx}`,
       machineId: storageClass,
       machineW: stW,
       machineL: stL,
       machineH: stH,
-      recipeName: primaryFinal
-        ? `${t(outItem?.name, locale)} (${primaryFinal.ratePerMin}/m)`
-        : 'Storage',
-      machineLabel: locale === 'pt-BR' ? 'Armazém de Saída' : 'Output Storage',
+      recipeName: `${t(outItem?.name, locale)} (${Number(fo.ratePerMin.toFixed(1))}/m)`,
+      machineLabel: locale === 'pt-BR' ? `Armazém #${stIdx + 1}` : `Storage #${stIdx + 1}`,
       accentColor: '#10b981',
       rowCount: 1,
       clockPercents: [100],
@@ -802,7 +827,7 @@ export function planFactoryBlueprint(
   };
 
   if (noClip && hasOutputStorage && options.vertical) {
-    allRowItems.push(buildStorageRowItem());
+    solidFinalOutputs.forEach((fo, idx) => allRowItems.push(buildStorageRowItem(fo, idx)));
   }
 
   for (const node of orderedNodes) {
@@ -850,7 +875,7 @@ export function planFactoryBlueprint(
   }
 
   if (noClip && hasOutputStorage && !options.vertical) {
-    allRowItems.push(buildStorageRowItem());
+    solidFinalOutputs.forEach((fo, idx) => allRowItems.push(buildStorageRowItem(fo, idx)));
   }
 
   // Pack rows onto Floors (tracking shelfIndex so every shelf gets uniform machine-free front/rear aisles!)
@@ -958,6 +983,38 @@ export function planFactoryBlueprint(
     floorBuckets.push(flat);
   }
 
+  // Pre-pass: guarantee every floor has ample vertical headroom for all distinct routed items on that floor!
+  if (noClip) {
+    let runningZ = 0;
+    for (const fb of floorBuckets) {
+      const floorItems = new Set<string>();
+      let maxInputsOnFloor = 1;
+      for (const r of fb.rows) {
+        if (r.item.stage.isStorageUnit && r.item.stage.storageItemId) {
+          floorItems.add(r.item.stage.storageItemId);
+        }
+        const nd = r.item.stage.node;
+        if (nd) {
+          maxInputsOnFloor = Math.max(maxInputsOnFloor, nd.inputs.length, nd.outputs.length);
+          for (const inp of nd.inputs) floorItems.add(inp.itemId);
+          for (const outp of nd.outputs) floorItems.add(outp.itemId);
+        }
+      }
+      if (fb.floorIndex === 0) {
+        for (const inp of allFactoryInputs) floorItems.add(inp.itemId);
+        for (const fo of finalOutputsList) floorItems.add(fo.itemId);
+      }
+      const estManifoldTop =
+        1.8 +
+        Math.max(0, maxInputsOnFloor - 1) * 2.0 +
+        (fb.floorIndex === 0 && options.modularTileable ? solidFinalOutputs.length * 1.15 : 0);
+      const neededForRoutes = estManifoldTop + (floorItems.size + 1) * 1.1 + 2.8;
+      fb.floorHeight = Math.max(fb.floorHeight, Math.ceil(neededForRoutes / 4) * 4);
+      fb.zBase = runningZ;
+      runningZ += fb.floorHeight;
+    }
+  }
+
   // Final blueprint dimensions snapped cleanly to 8m foundations
   const finalWFoundations = options.vertical
     ? Math.max(2, Math.round(targetW / 8))
@@ -1014,7 +1071,10 @@ export function planFactoryBlueprint(
   }
   const stageAnchors = new Map<string, StageAnchor>();
   const stageAllRows = new Map<string, StageAnchor[]>();
-  let storageAnchor: (StageAnchor & { backPortY: number; frontPortY: number }) | undefined;
+  const storageAnchorsByItem = new Map<
+    string,
+    StageAnchor & { backPortY: number; frontPortY: number }
+  >();
   let storagesAdded = 0;
 
   // Per-floor side corridor lane & EXCLUSIVE elevation-tier allocators!
@@ -1041,10 +1101,14 @@ export function planFactoryBlueprint(
     const key = `${floorIdx}:${itemId}`;
     const existing = floorItemRouteZ.get(key);
     if (existing !== undefined) return existing;
-    const baseTop = Math.max(zBase + 1.1, floorManifoldTopZ.get(floorIdx) ?? zBase + 1.1);
+    const modOutBusReserve =
+      floorIdx === 0 && options.modularTileable && noClip
+        ? zBase + 1.1 + Math.max(0, solidFinalOutputs.length - 1) * 1.15
+        : zBase + 1.1;
+    const baseTop = Math.max(zBase + 1.1, modOutBusReserve, floorManifoldTopZ.get(floorIdx) ?? zBase + 1.1);
     const n = floorRouteTierCount.get(floorIdx) ?? 0;
     floorRouteTierCount.set(floorIdx, n + 1);
-    const z = Number((baseTop + 1.15 + n * 1.15).toFixed(2));
+    const z = Number((baseTop + 1.1 + n * 1.1).toFixed(2));
     floorItemRouteZ.set(key, z);
     return z;
   };
@@ -1237,13 +1301,13 @@ export function planFactoryBlueprint(
         ? machineFrontY + shelfL + 1.9
         : machineFrontY + stage.machineL + 0.75;
 
-      // Reserved Output Storage slot (noClipping mode!)
+      // Reserved Output Storage slot (noClipping mode — 1 dedicated Storage per solid final output!)
       if (stage.isStorageUnit) {
         const sx = Number((xOffset + stage.machineW / 2).toFixed(2));
         const sy = Number(machineCenterY.toFixed(2));
         machines.push({
-          id: `storage_out_0`,
-          recipeId: 'STORAGE_OUT',
+          id: `storage_out_${storagesAdded}`,
+          recipeId: stage.recipeId,
           machineId: stage.machineId,
           label: stage.machineLabel,
           recipeName: stage.recipeName,
@@ -1260,26 +1324,28 @@ export function planFactoryBlueprint(
           isStorage: true,
         });
         storagesAdded++;
-        storageAnchor = {
-          recipeId: 'STORAGE_OUT',
-          floorIndex: fb.floorIndex,
-          shelfIndex,
-          zBase: fb.zBase,
-          inX: sx,
-          inY: inManifoldY,
-          outX: sx,
-          outY: outManifoldY,
-          hasLeftSibling,
-          hasRightSibling,
-          inZByItemId: {},
-          inXByItemId: {},
-          inIdxByItemId: {},
-          totalInputs: 1,
-          outZByItemId: {},
-          outXByItemId: {},
-          frontPortY: Number(machineFrontY.toFixed(2)),
-          backPortY: Number((machineFrontY + stage.machineL).toFixed(2)),
-        };
+        if (stage.storageItemId) {
+          storageAnchorsByItem.set(stage.storageItemId, {
+            recipeId: stage.recipeId,
+            floorIndex: fb.floorIndex,
+            shelfIndex,
+            zBase: fb.zBase,
+            inX: sx,
+            inY: inManifoldY,
+            outX: sx,
+            outY: outManifoldY,
+            hasLeftSibling,
+            hasRightSibling,
+            inZByItemId: {},
+            inXByItemId: {},
+            inIdxByItemId: {},
+            totalInputs: 1,
+            outZByItemId: {},
+            outXByItemId: {},
+            frontPortY: Number(machineFrontY.toFixed(2)),
+            backPortY: Number((machineFrontY + stage.machineL).toFixed(2)),
+          });
+        }
         continue;
       }
 
@@ -1600,6 +1666,20 @@ export function planFactoryBlueprint(
     return { x: lx, y: ly };
   };
 
+  // Deduplicate Lifts carrying the exact same itemId between the exact same (fromFloor -> toFloor)!
+  const sharedLifts = new Map<string, { x: number; y: number }>();
+  const getOrCreateLift = (
+    liftData: Omit<Bp3DLift, 'id' | 'x' | 'y'>
+  ): { x: number; y: number; created: boolean } => {
+    const key = `${liftData.fromFloor}->${liftData.toFloor}:${liftData.itemId}`;
+    const existing = sharedLifts.get(key);
+    if (existing) return { ...existing, created: false };
+    const pos = allocLiftPos();
+    sharedLifts.set(key, pos);
+    pushLiftWithHoles({ ...liftData, x: pos.x, y: pos.y });
+    return { ...pos, created: true };
+  };
+
   /** Unified zero-clipping corridor router between two StageAnchors (same floor or cross-floor!) */
   const routeBetweenAnchors = (
     src: StageAnchor,
@@ -1678,8 +1758,8 @@ export function planFactoryBlueprint(
         }
       }
     } else {
-      const liftPos = allocLiftPos();
       if (!noClip) {
+        const liftPos = allocLiftPos();
         const srcZ = src.zBase + zOff;
         const dstZ = dst.zBase + zOff;
         pushConduitPolyline(
@@ -1717,23 +1797,7 @@ export function planFactoryBlueprint(
         // Exclusive Z elevation on BOTH source & destination floors -> 0 belt-on-belt overlaps!
         const srcRouteZ = allocFloorRouteZ(src.floorIndex, itemId, src.zBase);
         const dstRouteZ = allocFloorRouteZ(dst.floorIndex, itemId, dst.zBase);
-        const srcRightX = allocRightLaneX(src.floorIndex);
-        const outTravelY = Number((src.outY + 1.1).toFixed(2));
-
-        pushConduitPolyline(
-          [
-            [srcPortX, src.outY, srcPortZ],
-            [srcPortX, src.outY, srcRouteZ],
-            [srcPortX, outTravelY, srcRouteZ],
-            [srcRightX, outTravelY, srcRouteZ],
-            [srcRightX, shaftApproachY, srcRouteZ],
-            [liftPos.x, shaftApproachY, srcRouteZ],
-            [liftPos.x, liftPos.y, srcRouteZ],
-          ],
-          { ...metaBase, floorIndex: src.floorIndex }
-        );
-
-        pushLiftWithHoles({
+        const liftInfo = getOrCreateLift({
           itemId,
           itemName: t(item?.name, locale),
           form,
@@ -1742,19 +1806,34 @@ export function planFactoryBlueprint(
           ratePerMin,
           fromFloor: src.floorIndex,
           toFloor: dst.floorIndex,
-          x: liftPos.x,
-          y: liftPos.y,
           zBottom: Math.min(srcRouteZ, dstRouteZ),
           zTop: Math.max(srcRouteZ, dstRouteZ),
           direction: dstRouteZ >= srcRouteZ ? 'up' : 'down',
         });
 
+        const srcRightX = allocRightLaneX(src.floorIndex);
+        const outTravelY = Number((src.outY + 1.1).toFixed(2));
+        if (liftInfo.created) {
+          pushConduitPolyline(
+            [
+              [srcPortX, src.outY, srcPortZ],
+              [srcPortX, src.outY, srcRouteZ],
+              [srcPortX, outTravelY, srcRouteZ],
+              [srcRightX, outTravelY, srcRouteZ],
+              [srcRightX, shaftApproachY, srcRouteZ],
+              [liftInfo.x, shaftApproachY, srcRouteZ],
+              [liftInfo.x, liftInfo.y, srcRouteZ],
+            ],
+            { ...metaBase, floorIndex: src.floorIndex }
+          );
+        }
+
         const dstLeftX = allocLeftLaneX(dst.floorIndex);
         const inTravelY = Number((dst.inY - 1.1).toFixed(2));
         pushConduitPolyline(
           [
-            [liftPos.x, liftPos.y, dstRouteZ],
-            [liftPos.x, shaftApproachY, dstRouteZ],
+            [liftInfo.x, liftInfo.y, dstRouteZ],
+            [liftInfo.x, shaftApproachY, dstRouteZ],
             [dstLeftX, shaftApproachY, dstRouteZ],
             [dstLeftX, inTravelY, dstRouteZ],
             [dropX, inTravelY, dstRouteZ],
@@ -1878,12 +1957,11 @@ export function planFactoryBlueprint(
     }
   }
 
-  // 3. External Raw Input Ports & Modular Pass-Through Input Buses!
-  const rawInputsNeeded = solveResult.rawResources.filter((rr) => !options.includeExtractors);
+  // 3. External Inputs (Raw Resources + Imported EXT: Belts!) & Modular Pass-Through Input Buses!
   const beltCap = getBeltCapacity(profile.maxBeltMk);
   let maxModularChainCount = 8;
 
-  rawInputsNeeded.forEach((rr, idx) => {
+  allFactoryInputs.forEach((rr, idx) => {
     const it = GAME_DATA.items[rr.itemId];
     const form = it?.form ?? 'solid';
     const color = get3DLaneColor(rr.itemId, form, 1);
@@ -1892,7 +1970,11 @@ export function planFactoryBlueprint(
         ? getMinRequiredBeltMk(rr.ratePerMin, profile.maxBeltMk)
         : getMinRequiredPipeMk(rr.ratePerMin, profile.maxPipeMk);
     const busY = noClip ? 1.1 : 0.8 + idx * 0.9;
-    const busZ = form === 'solid' ? 1.1 + idx * (noClip ? 1.35 : 0.9) : 2.1 + idx * 1.1;
+    const busZ = noClip
+      ? allocFloorRouteZ(0, rr.itemId, 0)
+      : form === 'solid'
+      ? 1.1 + idx * 0.9
+      : 2.1 + idx * 1.1;
 
     if (form === 'solid' && rr.ratePerMin > 0) {
       maxModularChainCount = Math.min(
@@ -1901,7 +1983,7 @@ export function planFactoryBlueprint(
       );
     }
 
-    // Feed ALL consumer stages & ALL their rows that consume this raw resource!
+    // Feed ALL consumer stages & ALL their rows that consume this input!
     const consumerStages = orderedNodes.filter((n) => n.inputs.some((i) => i.itemId === rr.itemId));
     const consumerAnchors: StageAnchor[] = [];
     for (const cs of consumerStages) {
@@ -1938,12 +2020,11 @@ export function planFactoryBlueprint(
         return;
       }
 
-      const routeZ0 = allocFloorRouteZ(0, rr.itemId, 0);
+      const routeZ0 = startZ; // Already at exclusive allocFloorRouteZ(0, rr.itemId, 0)!
       if (dst.floorIndex === 0) {
         const inTravelY = Number((dst.inY - 1.1).toFixed(2));
         pushConduitPolyline(
           [
-            [startX, startY, startZ],
             [startX, startY, routeZ0],
             [startX, inTravelY, routeZ0],
             [dropX, inTravelY, routeZ0],
@@ -1953,19 +2034,8 @@ export function planFactoryBlueprint(
           { ...metaBase, floorIndex: 0 }
         );
       } else {
-        const liftPos = allocLiftPos();
         const dstRouteZ = allocFloorRouteZ(dst.floorIndex, rr.itemId, dst.zBase);
-        pushConduitPolyline(
-          [
-            [startX, startY, startZ],
-            [startX, startY, routeZ0],
-            [startX, shaftApproachY, routeZ0],
-            [liftPos.x, shaftApproachY, routeZ0],
-            [liftPos.x, liftPos.y, routeZ0],
-          ],
-          { ...metaBase, floorIndex: 0 }
-        );
-        pushLiftWithHoles({
+        const liftInfo = getOrCreateLift({
           itemId: rr.itemId,
           itemName: t(it?.name, locale),
           form,
@@ -1974,18 +2044,27 @@ export function planFactoryBlueprint(
           ratePerMin: rr.ratePerMin,
           fromFloor: 0,
           toFloor: dst.floorIndex,
-          x: liftPos.x,
-          y: liftPos.y,
           zBottom: Math.min(routeZ0, dstRouteZ),
           zTop: Math.max(routeZ0, dstRouteZ),
           direction: 'up',
         });
+        if (liftInfo.created) {
+          pushConduitPolyline(
+            [
+              [startX, startY, routeZ0],
+              [startX, shaftApproachY, routeZ0],
+              [liftInfo.x, shaftApproachY, routeZ0],
+              [liftInfo.x, liftInfo.y, routeZ0],
+            ],
+            { ...metaBase, floorIndex: 0 }
+          );
+        }
         const upperLeftX = allocLeftLaneX(dst.floorIndex);
         const inTravelY = Number((dst.inY - 1.1).toFixed(2));
         pushConduitPolyline(
           [
-            [liftPos.x, liftPos.y, dstRouteZ],
-            [liftPos.x, shaftApproachY, dstRouteZ],
+            [liftInfo.x, liftInfo.y, dstRouteZ],
+            [liftInfo.x, shaftApproachY, dstRouteZ],
             [upperLeftX, shaftApproachY, dstRouteZ],
             [upperLeftX, inTravelY, dstRouteZ],
             [dropX, inTravelY, dstRouteZ],
@@ -2038,7 +2117,11 @@ export function planFactoryBlueprint(
       });
 
       if (primaryConsumer) {
-        const tapX = noClip ? allocLeftLaneX(0) : primaryConsumer.inX;
+        // Stagger tapX horizontally along the modular input bus so stacked splitters never overlap!
+        const tapX = noClip
+          ? Number(Math.min(widthMeters - rightCorridorX - 1.0, 1.2 + idx * 2.1).toFixed(2))
+          : primaryConsumer.inX;
+        const leftCorridorX0 = noClip ? allocLeftLaneX(0) : tapX;
         junctions.push({
           id: `bj_${jIdx++}`,
           kind: form === 'solid' ? 'splitter' : 'pipe-junction',
@@ -2050,8 +2133,24 @@ export function planFactoryBlueprint(
           y: busY,
           z: busZ,
         });
+        // Route cleanly from tapX -> leftCorridorX0 at exclusive busZ (above Output Bus) -> consumers!
+        if (noClip && Math.abs(tapX - leftCorridorX0) > 0.1) {
+          pushConduitPolyline(
+            [
+              [tapX, busY, busZ],
+              [tapX, busY + 0.9, busZ],
+              [leftCorridorX0, busY + 0.9, busZ],
+            ],
+            { ...metaBase, floorIndex: 0 }
+          );
+        }
         for (const dst of consumerAnchors) {
-          routeRawToConsumer(tapX, busY, busZ, dst);
+          routeRawToConsumer(
+            noClip ? leftCorridorX0 : tapX,
+            noClip && Math.abs(tapX - leftCorridorX0) > 0.1 ? busY + 0.9 : busY,
+            busZ,
+            dst
+          );
         }
       }
     } else {
@@ -2073,389 +2172,403 @@ export function planFactoryBlueprint(
     }
   });
 
-  // 4. Final Product Output + Output Storage Container (with EXIT OUT → Port!) + Modular Output Bus!
+  // 4. ALL Final Product Outputs -> Dedicated Output Storage Containers + EXIT OUT → Ports / Modular Buses!
   const topFloor = floorBuckets[floorBuckets.length - 1];
-  if (primaryFinal && topFloor) {
-    const outItem = GAME_DATA.items[primaryFinal.itemId];
-    const outForm = outItem?.form ?? 'solid';
-    const outColor = get3DLaneColor(primaryFinal.itemId, outForm, 1);
-    const outMk = getMinRequiredBeltMk(primaryFinal.ratePerMin, profile.maxBeltMk);
+  if (topFloor) {
+    finalOutputsList.forEach((finalOut, outIdx) => {
+      const outItem = GAME_DATA.items[finalOut.itemId];
+      const outForm = outItem?.form ?? 'solid';
+      const outColor = get3DLaneColor(finalOut.itemId, outForm, 1);
+      const outMk = getMinRequiredBeltMk(finalOut.ratePerMin, profile.maxBeltMk);
 
-    if (outForm === 'solid' && primaryFinal.ratePerMin > 0) {
-      maxModularChainCount = Math.min(
-        maxModularChainCount,
-        Math.max(1, Math.floor(beltCap / primaryFinal.ratePerMin))
-      );
-    }
+      if (outForm === 'solid' && finalOut.ratePerMin > 0) {
+        maxModularChainCount = Math.min(
+          maxModularChainCount,
+          Math.max(1, Math.floor(beltCap / finalOut.ratePerMin))
+        );
+      }
 
-    const producerNode = [...orderedNodes]
-      .reverse()
-      .find((n) => n.outputs.some((o) => o.itemId === primaryFinal.itemId));
-    const prodRows = producerNode ? stageAllRows.get(producerNode.recipeId) : undefined;
-    const prodAnchor = prodRows?.[prodRows.length - 1];
-    const outMeta = {
-      kind: 'belt' as const,
-      itemId: primaryFinal.itemId,
-      itemName: t(outItem?.name, locale),
-      form: 'solid' as ItemForm,
-      color: outColor,
-      mk: outMk,
-      ratePerMin: primaryFinal.ratePerMin,
-    };
+      const producerNode = [...orderedNodes]
+        .reverse()
+        .find((n) => n.outputs.some((o) => o.itemId === finalOut.itemId));
+      const prodRows = producerNode ? stageAllRows.get(producerNode.recipeId) : undefined;
+      const prodAnchor = prodRows?.[prodRows.length - 1];
+      const storageAnchor = storageAnchorsByItem.get(finalOut.itemId);
+      const outMeta = {
+        kind: (outForm === 'solid' ? 'belt' : 'pipe') as 'belt' | 'pipe',
+        itemId: finalOut.itemId,
+        itemName: t(outItem?.name, locale),
+        form: outForm,
+        color: outColor,
+        mk: outMk,
+        ratePerMin: finalOut.ratePerMin,
+      };
 
-    const outBusY = noClip ? 2.9 : 2.0;
-    const outBusZ = noClip ? 1.1 : 2.4;
-    const mergeX = noClip ? widthMeters - 2.0 : widthMeters - 3.2;
+      const outBusY = noClip ? 2.9 : 2.0 + outIdx * 0.9;
+      const outBusZ = noClip ? 1.1 + outIdx * 1.15 : 2.4 + outIdx * 1.1;
+      const mergeX = noClip
+        ? Math.max(leftCorridorX + 1.0, widthMeters - 2.0 - outIdx * 2.2)
+        : Math.max(4.0, widthMeters - 3.2 - outIdx * 2.0);
+      const prodPortX = prodAnchor
+        ? prodAnchor.outXByItemId[finalOut.itemId] ?? prodAnchor.outX
+        : 0;
+      const prodPortZ = prodAnchor
+        ? prodAnchor.outZByItemId[finalOut.itemId] ?? prodAnchor.zBase + 1.1
+        : 1.1;
 
-    if (hasOutputStorage) {
-      if (noClip && storageAnchor) {
-        // 4a. Route final product -> Storage Container Front Intake (using exclusive Z tiers -> 0 clippings!)
-        if (prodAnchor) {
-          const prodPortZ = prodAnchor.outZByItemId[primaryFinal.itemId] ?? prodAnchor.zBase + 1.1;
-          const stPortZ = storageAnchor.zBase + 1.1;
-          if (prodAnchor.floorIndex !== storageAnchor.floorIndex) {
-            const liftPos = allocLiftPos();
-            const srcRouteZ = allocFloorRouteZ(prodAnchor.floorIndex, primaryFinal.itemId, prodAnchor.zBase);
-            const dstRouteZ = allocFloorRouteZ(storageAnchor.floorIndex, primaryFinal.itemId, storageAnchor.zBase);
-            const srcRightX = allocRightLaneX(prodAnchor.floorIndex);
-            const outTravelY = Number((prodAnchor.outY + 1.1).toFixed(2));
+      if (options.includeOutputStorage && outForm === 'solid') {
+        if (noClip && storageAnchor) {
+          // 4a. Route final product -> Storage Container Front Intake (using exclusive Z tiers -> 0 clippings!)
+          if (prodAnchor) {
+            const stPortZ = storageAnchor.zBase + 1.1;
+            if (prodAnchor.floorIndex !== storageAnchor.floorIndex) {
+              const srcRouteZ = allocFloorRouteZ(prodAnchor.floorIndex, finalOut.itemId, prodAnchor.zBase);
+              const dstRouteZ = allocFloorRouteZ(storageAnchor.floorIndex, finalOut.itemId, storageAnchor.zBase);
+              const liftInfo = getOrCreateLift({
+                itemId: finalOut.itemId,
+                itemName: t(outItem?.name, locale),
+                form: 'solid',
+                color: outColor,
+                mk: outMk,
+                ratePerMin: finalOut.ratePerMin,
+                fromFloor: prodAnchor.floorIndex,
+                toFloor: storageAnchor.floorIndex,
+                zBottom: Math.min(srcRouteZ, dstRouteZ),
+                zTop: Math.max(srcRouteZ, dstRouteZ),
+                direction: 'down',
+              });
+              const srcRightX = allocRightLaneX(prodAnchor.floorIndex);
+              const outTravelY = Number((prodAnchor.outY + 1.1).toFixed(2));
+              if (liftInfo.created) {
+                pushConduitPolyline(
+                  [
+                    [prodPortX, prodAnchor.outY, prodPortZ],
+                    [prodPortX, prodAnchor.outY, srcRouteZ],
+                    [prodPortX, outTravelY, srcRouteZ],
+                    [srcRightX, outTravelY, srcRouteZ],
+                    [srcRightX, shaftApproachY, srcRouteZ],
+                    [liftInfo.x, shaftApproachY, srcRouteZ],
+                    [liftInfo.x, liftInfo.y, srcRouteZ],
+                  ],
+                  { ...outMeta, floorIndex: prodAnchor.floorIndex }
+                );
+              }
+              const dstLeftX = allocLeftLaneX(storageAnchor.floorIndex);
+              const inTravelY = Number((storageAnchor.inY - 1.1).toFixed(2));
+              pushConduitPolyline(
+                [
+                  [liftInfo.x, liftInfo.y, dstRouteZ],
+                  [liftInfo.x, shaftApproachY, dstRouteZ],
+                  [dstLeftX, shaftApproachY, dstRouteZ],
+                  [dstLeftX, inTravelY, dstRouteZ],
+                  [storageAnchor.inX, inTravelY, dstRouteZ],
+                  [storageAnchor.inX, storageAnchor.inY, dstRouteZ],
+                  [storageAnchor.inX, storageAnchor.inY, stPortZ],
+                  [storageAnchor.inX, storageAnchor.frontPortY, stPortZ],
+                ],
+                { ...outMeta, floorIndex: storageAnchor.floorIndex }
+              );
+            } else {
+              const routeZ = allocFloorRouteZ(prodAnchor.floorIndex, finalOut.itemId, prodAnchor.zBase);
+              const rightX = allocRightLaneX(prodAnchor.floorIndex);
+              const outTravelY = Number((prodAnchor.outY + 1.1).toFixed(2));
+              const inTravelY = Number((storageAnchor.inY - 1.1).toFixed(2));
+              pushConduitPolyline(
+                [
+                  [prodPortX, prodAnchor.outY, prodPortZ],
+                  [prodPortX, prodAnchor.outY, routeZ],
+                  [prodPortX, outTravelY, routeZ],
+                  [rightX, outTravelY, routeZ],
+                  [rightX, inTravelY, routeZ],
+                  [storageAnchor.inX, inTravelY, routeZ],
+                  [storageAnchor.inX, storageAnchor.inY, routeZ],
+                  [storageAnchor.inX, storageAnchor.inY, stPortZ],
+                  [storageAnchor.inX, storageAnchor.frontPortY, stPortZ],
+                ],
+                { ...outMeta, floorIndex: prodAnchor.floorIndex }
+              );
+            }
+          }
+
+          // 4b. ALWAYS wire each Storage Container EXIT port out to the blueprint OUT → port (or Modular Bus Merger)!
+          const exitRouteZ = allocFloorRouteZ(storageAnchor.floorIndex, finalOut.itemId, storageAnchor.zBase);
+          const exitRightX = allocRightLaneX(storageAnchor.floorIndex);
+          const stOutZ = storageAnchor.zBase + 1.1;
+          if (options.modularTileable) {
+            const dropBusY = Number((outBusY + 1.0).toFixed(2));
             pushConduitPolyline(
               [
-                [prodAnchor.outX, prodAnchor.outY, prodPortZ],
-                [prodAnchor.outX, prodAnchor.outY, srcRouteZ],
-                [prodAnchor.outX, outTravelY, srcRouteZ],
-                [srcRightX, outTravelY, srcRouteZ],
-                [srcRightX, shaftApproachY, srcRouteZ],
-                [liftPos.x, shaftApproachY, srcRouteZ],
-                [liftPos.x, liftPos.y, srcRouteZ],
-              ],
-              { ...outMeta, floorIndex: prodAnchor.floorIndex }
-            );
-            pushLiftWithHoles({
-              itemId: primaryFinal.itemId,
-              itemName: t(outItem?.name, locale),
-              form: 'solid',
-              color: outColor,
-              mk: outMk,
-              ratePerMin: primaryFinal.ratePerMin,
-              fromFloor: prodAnchor.floorIndex,
-              toFloor: storageAnchor.floorIndex,
-              x: liftPos.x,
-              y: liftPos.y,
-              zBottom: Math.min(srcRouteZ, dstRouteZ),
-              zTop: Math.max(srcRouteZ, dstRouteZ),
-              direction: 'down',
-            });
-            const dstLeftX = allocLeftLaneX(storageAnchor.floorIndex);
-            const inTravelY = Number((storageAnchor.inY - 1.1).toFixed(2));
-            pushConduitPolyline(
-              [
-                [liftPos.x, liftPos.y, dstRouteZ],
-                [liftPos.x, shaftApproachY, dstRouteZ],
-                [dstLeftX, shaftApproachY, dstRouteZ],
-                [dstLeftX, inTravelY, dstRouteZ],
-                [storageAnchor.inX, inTravelY, dstRouteZ],
-                [storageAnchor.inX, storageAnchor.inY, dstRouteZ],
-                [storageAnchor.inX, storageAnchor.inY, stPortZ],
-                [storageAnchor.inX, storageAnchor.frontPortY, stPortZ],
+                [storageAnchor.outX, storageAnchor.backPortY, stOutZ],
+                [storageAnchor.outX, storageAnchor.outY, stOutZ],
+                [storageAnchor.outX, storageAnchor.outY, exitRouteZ],
+                [storageAnchor.outX, storageAnchor.outY + 1.1, exitRouteZ],
+                [exitRightX, storageAnchor.outY + 1.1, exitRouteZ],
+                [exitRightX, dropBusY, exitRouteZ],
+                [mergeX, dropBusY, exitRouteZ],
+                [mergeX, dropBusY, outBusZ],
+                [mergeX, outBusY, outBusZ],
               ],
               { ...outMeta, floorIndex: storageAnchor.floorIndex }
             );
           } else {
-            const routeZ = allocFloorRouteZ(prodAnchor.floorIndex, primaryFinal.itemId, prodAnchor.zBase);
-            const rightX = allocRightLaneX(prodAnchor.floorIndex);
-            const outTravelY = Number((prodAnchor.outY + 1.1).toFixed(2));
-            const inTravelY = Number((storageAnchor.inY - 1.1).toFixed(2));
+            const exitEdgeY = Number((storageAnchor.outY + 1.1).toFixed(2));
             pushConduitPolyline(
               [
-                [prodAnchor.outX, prodAnchor.outY, prodPortZ],
-                [prodAnchor.outX, prodAnchor.outY, routeZ],
-                [prodAnchor.outX, outTravelY, routeZ],
-                [rightX, outTravelY, routeZ],
-                [rightX, inTravelY, routeZ],
-                [storageAnchor.inX, inTravelY, routeZ],
-                [storageAnchor.inX, storageAnchor.inY, routeZ],
-                [storageAnchor.inX, storageAnchor.inY, stPortZ],
-                [storageAnchor.inX, storageAnchor.frontPortY, stPortZ],
+                [storageAnchor.outX, storageAnchor.backPortY, stOutZ],
+                [storageAnchor.outX, storageAnchor.outY, stOutZ],
+                [storageAnchor.outX, storageAnchor.outY, exitRouteZ],
+                [storageAnchor.outX, exitEdgeY, exitRouteZ],
+                [widthMeters, exitEdgeY, exitRouteZ],
+              ],
+              { ...outMeta, floorIndex: storageAnchor.floorIndex }
+            );
+            ports.push({
+              id: `pt_final_out_${outIdx}`,
+              kind: 'output',
+              itemId: finalOut.itemId,
+              label: `${t(outItem?.name, locale)} OUT`,
+              color: outColor,
+              x: widthMeters,
+              y: exitEdgeY,
+              z: exitRouteZ,
+              ratePerMin: finalOut.ratePerMin,
+            });
+          }
+        } else if (!noClip && outIdx === 0) {
+          // Legacy compact single storage placement
+          const stFloor = options.vertical && floorBuckets.length > 1 ? 0 : topFloor.floorIndex;
+          const stZ = floorBuckets[stFloor]?.zBase ?? 0;
+          const stX = widthMeters - stW / 2 - 1.2;
+          const stY = lengthMeters - stL / 2 - 2.6;
+
+          machines.push({
+            id: `storage_out_0`,
+            recipeId: 'STORAGE_OUT',
+            machineId: storageClass,
+            label: locale === 'pt-BR' ? 'Armazém de Saída' : 'Output Storage',
+            recipeName: `${t(outItem?.name, locale)} (${finalOut.ratePerMin}/m)`,
+            accentColor: '#10b981',
+            floorIndex: stFloor,
+            x: stX,
+            y: stY,
+            z: stZ,
+            width: stW,
+            length: stL,
+            height: stH,
+            clockPercent: 100,
+            somersloops: 0,
+            isStorage: true,
+          });
+          storagesAdded++;
+
+          if (prodAnchor) {
+            const srcZ = prodAnchor.zBase + 1.1;
+            const dstZ = stZ + 1.1;
+            if (prodAnchor.floorIndex !== stFloor) {
+              const downLiftX = widthMeters - 1.8;
+              conduits.push({
+                id: `bc_${cIdx++}`,
+                ...outMeta,
+                floorIndex: prodAnchor.floorIndex,
+                x1: prodAnchor.outX,
+                y1: prodAnchor.outY,
+                z1: srcZ,
+                x2: downLiftX,
+                y2: shaftY,
+                z2: srcZ,
+              });
+              pushLiftWithHoles({
+                itemId: finalOut.itemId,
+                itemName: t(outItem?.name, locale),
+                form: 'solid',
+                color: outColor,
+                mk: outMk,
+                ratePerMin: finalOut.ratePerMin,
+                fromFloor: prodAnchor.floorIndex,
+                toFloor: stFloor,
+                x: downLiftX,
+                y: shaftY,
+                zBottom: Math.min(srcZ, dstZ),
+                zTop: Math.max(srcZ, dstZ),
+                direction: 'down',
+              });
+              conduits.push({
+                id: `bc_${cIdx++}`,
+                ...outMeta,
+                floorIndex: stFloor,
+                x1: downLiftX,
+                y1: shaftY,
+                z1: dstZ,
+                x2: stX,
+                y2: stY + stL / 2,
+                z2: dstZ,
+              });
+            } else {
+              conduits.push({
+                id: `bc_${cIdx++}`,
+                ...outMeta,
+                floorIndex: stFloor,
+                x1: prodAnchor.outX,
+                y1: prodAnchor.outY,
+                z1: srcZ,
+                x2: stX,
+                y2: stY - stL / 2,
+                z2: dstZ,
+              });
+            }
+          }
+          if (!options.modularTileable) {
+            ports.push({
+              id: `pt_final_out_${outIdx}`,
+              kind: 'output',
+              itemId: finalOut.itemId,
+              label: `${t(outItem?.name, locale)} OUT`,
+              color: outColor,
+              x: widthMeters,
+              y: stY,
+              z: stZ + 1.1,
+              ratePerMin: finalOut.ratePerMin,
+            });
+          }
+        }
+      } else if (prodAnchor) {
+        // No Output Storage -> route final product directly to Floor 0 OUT → port (or Modular Bus Merger)!
+        const targetY = options.modularTileable ? outBusY : Number((prodAnchor.outY + 1.1).toFixed(2));
+        const targetX = options.modularTileable ? mergeX : widthMeters;
+        const targetZ = options.modularTileable ? outBusZ : prodPortZ;
+
+        if (prodAnchor.floorIndex === 0) {
+          const routeZ = noClip ? allocFloorRouteZ(0, finalOut.itemId, 0) : prodPortZ;
+          const rightX = allocRightLaneX(0);
+          const dropY = options.modularTileable ? Number((outBusY + 1.0).toFixed(2)) : targetY;
+          pushConduitPolyline(
+            [
+              [prodPortX, prodAnchor.outY, prodPortZ],
+              [prodPortX, prodAnchor.outY, routeZ],
+              [prodPortX, prodAnchor.outY + 1.1, routeZ],
+              [rightX, prodAnchor.outY + 1.1, routeZ],
+              [rightX, dropY, routeZ],
+              [targetX, dropY, routeZ],
+              [targetX, dropY, options.modularTileable ? targetZ : routeZ],
+              ...(options.modularTileable ? ([[targetX, targetY, targetZ]] as [number, number, number][]) : []),
+            ],
+            { ...outMeta, floorIndex: 0 }
+          );
+          if (!options.modularTileable) {
+            ports.push({
+              id: `pt_final_out_${outIdx}`,
+              kind: 'output',
+              itemId: finalOut.itemId,
+              label: `${t(outItem?.name, locale)} OUT`,
+              color: outColor,
+              x: widthMeters,
+              y: targetY,
+              z: routeZ,
+              ratePerMin: finalOut.ratePerMin,
+            });
+          }
+        } else {
+          const srcRouteZ = noClip
+            ? allocFloorRouteZ(prodAnchor.floorIndex, finalOut.itemId, prodAnchor.zBase)
+            : prodPortZ;
+          const dstRouteZ = noClip ? allocFloorRouteZ(0, finalOut.itemId, 0) : 1.1;
+          const liftInfo = getOrCreateLift({
+            itemId: finalOut.itemId,
+            itemName: t(outItem?.name, locale),
+            form: outForm,
+            color: outColor,
+            mk: outMk,
+            ratePerMin: finalOut.ratePerMin,
+            fromFloor: prodAnchor.floorIndex,
+            toFloor: 0,
+            zBottom: Math.min(srcRouteZ, dstRouteZ),
+            zTop: Math.max(srcRouteZ, dstRouteZ),
+            direction: 'down',
+          });
+          const srcRightX = allocRightLaneX(prodAnchor.floorIndex);
+          if (liftInfo.created) {
+            pushConduitPolyline(
+              [
+                [prodPortX, prodAnchor.outY, prodPortZ],
+                [prodPortX, prodAnchor.outY, srcRouteZ],
+                [prodPortX, prodAnchor.outY + 1.1, srcRouteZ],
+                [srcRightX, prodAnchor.outY + 1.1, srcRouteZ],
+                [srcRightX, shaftApproachY, srcRouteZ],
+                [liftInfo.x, shaftApproachY, srcRouteZ],
+                [liftInfo.x, liftInfo.y, srcRouteZ],
               ],
               { ...outMeta, floorIndex: prodAnchor.floorIndex }
             );
           }
-        }
-
-        // 4b. ALWAYS wire the Storage Container EXIT port out to the blueprint OUT → port (or Modular Bus Merger)!
-        const exitRouteZ = allocFloorRouteZ(storageAnchor.floorIndex, primaryFinal.itemId, storageAnchor.zBase);
-        const exitRightX = allocRightLaneX(storageAnchor.floorIndex);
-        const stOutZ = storageAnchor.zBase + 1.1;
-        if (options.modularTileable && outForm === 'solid') {
+          const dstRightX = allocRightLaneX(0);
+          const exitY = options.modularTileable ? outBusY : shaftApproachY;
+          const dropY = options.modularTileable ? Number((outBusY + 1.0).toFixed(2)) : exitY;
           pushConduitPolyline(
             [
-              [storageAnchor.outX, storageAnchor.backPortY, stOutZ],
-              [storageAnchor.outX, storageAnchor.outY, stOutZ],
-              [storageAnchor.outX, storageAnchor.outY, exitRouteZ],
-              [storageAnchor.outX, storageAnchor.outY + 1.1, exitRouteZ],
-              [exitRightX, storageAnchor.outY + 1.1, exitRouteZ],
-              [exitRightX, outBusY, exitRouteZ],
-              [mergeX, outBusY, exitRouteZ],
-              [mergeX, outBusY, outBusZ],
+              [liftInfo.x, liftInfo.y, dstRouteZ],
+              [liftInfo.x, shaftApproachY, dstRouteZ],
+              [dstRightX, shaftApproachY, dstRouteZ],
+              [dstRightX, dropY, dstRouteZ],
+              [targetX, dropY, dstRouteZ],
+              [targetX, dropY, options.modularTileable ? targetZ : dstRouteZ],
+              ...(options.modularTileable ? ([[targetX, exitY, targetZ]] as [number, number, number][]) : []),
             ],
-            { ...outMeta, floorIndex: storageAnchor.floorIndex }
+            { ...outMeta, floorIndex: 0 }
           );
-        } else {
-          // Non-modular: clean green OUT → belt exiting the Storage Container straight to the Right Edge!
-          const exitEdgeY = Number((storageAnchor.outY + 1.1).toFixed(2));
-          pushConduitPolyline(
-            [
-              [storageAnchor.outX, storageAnchor.backPortY, stOutZ],
-              [storageAnchor.outX, storageAnchor.outY, stOutZ],
-              [storageAnchor.outX, storageAnchor.outY, exitRouteZ],
-              [storageAnchor.outX, exitEdgeY, exitRouteZ],
-              [widthMeters, exitEdgeY, exitRouteZ],
-            ],
-            { ...outMeta, floorIndex: storageAnchor.floorIndex }
-          );
-          ports.push({
-            id: `pt_final_out`,
-            kind: 'output',
-            itemId: primaryFinal.itemId,
-            label: `${t(outItem?.name, locale)} OUT`,
-            color: outColor,
-            x: widthMeters,
-            y: exitEdgeY,
-            z: exitRouteZ,
-            ratePerMin: primaryFinal.ratePerMin,
-          });
-        }
-      } else if (!noClip) {
-        // Legacy compact placement
-        const stFloor = options.vertical && floorBuckets.length > 1 ? 0 : topFloor.floorIndex;
-        const stZ = floorBuckets[stFloor]?.zBase ?? 0;
-        const stX = widthMeters - stW / 2 - 1.2;
-        const stY = lengthMeters - stL / 2 - 2.6;
-
-        machines.push({
-          id: `storage_out_0`,
-          recipeId: 'STORAGE_OUT',
-          machineId: storageClass,
-          label: locale === 'pt-BR' ? 'Armazém de Saída' : 'Output Storage',
-          recipeName: `${t(outItem?.name, locale)} (${primaryFinal.ratePerMin}/m)`,
-          accentColor: '#10b981',
-          floorIndex: stFloor,
-          x: stX,
-          y: stY,
-          z: stZ,
-          width: stW,
-          length: stL,
-          height: stH,
-          clockPercent: 100,
-          somersloops: 0,
-          isStorage: true,
-        });
-        storagesAdded++;
-
-        if (prodAnchor) {
-          const srcZ = prodAnchor.zBase + 1.1;
-          const dstZ = stZ + 1.1;
-          if (prodAnchor.floorIndex !== stFloor) {
-            const downLiftX = widthMeters - 1.8;
-            conduits.push({
-              id: `bc_${cIdx++}`,
-              ...outMeta,
-              floorIndex: prodAnchor.floorIndex,
-              x1: prodAnchor.outX,
-              y1: prodAnchor.outY,
-              z1: srcZ,
-              x2: downLiftX,
-              y2: shaftY,
-              z2: srcZ,
-            });
-            pushLiftWithHoles({
-              itemId: primaryFinal.itemId,
-              itemName: t(outItem?.name, locale),
-              form: 'solid',
+          if (!options.modularTileable) {
+            ports.push({
+              id: `pt_final_out_${outIdx}`,
+              kind: 'output',
+              itemId: finalOut.itemId,
+              label: `${t(outItem?.name, locale)} OUT`,
               color: outColor,
-              mk: outMk,
-              ratePerMin: primaryFinal.ratePerMin,
-              fromFloor: prodAnchor.floorIndex,
-              toFloor: stFloor,
-              x: downLiftX,
-              y: shaftY,
-              zBottom: Math.min(srcZ, dstZ),
-              zTop: Math.max(srcZ, dstZ),
-              direction: 'down',
-            });
-            conduits.push({
-              id: `bc_${cIdx++}`,
-              ...outMeta,
-              floorIndex: stFloor,
-              x1: downLiftX,
-              y1: shaftY,
-              z1: dstZ,
-              x2: stX,
-              y2: stY + stL / 2,
-              z2: dstZ,
-            });
-          } else {
-            conduits.push({
-              id: `bc_${cIdx++}`,
-              ...outMeta,
-              floorIndex: stFloor,
-              x1: prodAnchor.outX,
-              y1: prodAnchor.outY,
-              z1: srcZ,
-              x2: stX,
-              y2: stY - stL / 2,
-              z2: dstZ,
+              x: widthMeters,
+              y: exitY,
+              z: dstRouteZ,
+              ratePerMin: finalOut.ratePerMin,
             });
           }
         }
-        if (!options.modularTileable) {
-          ports.push({
-            id: `pt_final_out`,
-            kind: 'output',
-            itemId: primaryFinal.itemId,
-            label: `${t(outItem?.name, locale)} OUT`,
-            color: outColor,
-            x: widthMeters,
-            y: stY,
-            z: stZ + 1.1,
-            ratePerMin: primaryFinal.ratePerMin,
-          });
-        }
       }
-    } else if (prodAnchor) {
-      // No Output Storage -> route final product directly to Floor 0 OUT → port (or Modular Bus Merger)!
-      const prodPortZ = prodAnchor.outZByItemId[primaryFinal.itemId] ?? prodAnchor.zBase + 1.1;
-      const targetY = options.modularTileable ? outBusY : Number((prodAnchor.outY + 1.1).toFixed(2));
-      const targetX = options.modularTileable ? mergeX : widthMeters;
-      const targetZ = options.modularTileable ? outBusZ : prodPortZ;
 
-      if (prodAnchor.floorIndex === 0) {
-        const routeZ = noClip
-          ? allocFloorRouteZ(0, primaryFinal.itemId, 0)
-          : prodPortZ;
-        const rightX = allocRightLaneX(0);
-        pushConduitPolyline(
-          [
-            [prodAnchor.outX, prodAnchor.outY, prodPortZ],
-            [prodAnchor.outX, prodAnchor.outY + 1.1, routeZ],
-            [rightX, prodAnchor.outY + 1.1, routeZ],
-            [rightX, targetY, routeZ],
-            [targetX, targetY, options.modularTileable ? targetZ : routeZ],
-          ],
-          { ...outMeta, floorIndex: 0 }
-        );
-        if (!options.modularTileable) {
-          ports.push({
-            id: `pt_final_out`,
-            kind: 'output',
-            itemId: primaryFinal.itemId,
-            label: `${t(outItem?.name, locale)} OUT`,
-            color: outColor,
-            x: widthMeters,
-            y: targetY,
-            z: routeZ,
-            ratePerMin: primaryFinal.ratePerMin,
-          });
-        }
-      } else {
-        const liftPos = allocLiftPos();
-        const srcRouteZ = noClip
-          ? allocFloorRouteZ(prodAnchor.floorIndex, primaryFinal.itemId, prodAnchor.zBase)
-          : prodPortZ;
-        const dstRouteZ = noClip ? allocFloorRouteZ(0, primaryFinal.itemId, 0) : 1.1;
-        const srcRightX = allocRightLaneX(prodAnchor.floorIndex);
-        pushConduitPolyline(
-          [
-            [prodAnchor.outX, prodAnchor.outY, prodPortZ],
-            [prodAnchor.outX, prodAnchor.outY + 1.1, srcRouteZ],
-            [srcRightX, prodAnchor.outY + 1.1, srcRouteZ],
-            [srcRightX, shaftApproachY, srcRouteZ],
-            [liftPos.x, shaftApproachY, srcRouteZ],
-            [liftPos.x, liftPos.y, srcRouteZ],
-          ],
-          { ...outMeta, floorIndex: prodAnchor.floorIndex }
-        );
-        pushLiftWithHoles({
-          itemId: primaryFinal.itemId,
-          itemName: t(outItem?.name, locale),
-          form: outForm,
-          color: outColor,
-          mk: outMk,
-          ratePerMin: primaryFinal.ratePerMin,
-          fromFloor: prodAnchor.floorIndex,
-          toFloor: 0,
-          x: liftPos.x,
-          y: liftPos.y,
-          zBottom: Math.min(srcRouteZ, dstRouteZ),
-          zTop: Math.max(srcRouteZ, dstRouteZ),
-          direction: 'down',
+      if (options.modularTileable && outForm === 'solid') {
+        conduits.push({
+          id: `bc_${cIdx++}`,
+          ...outMeta,
+          mk: profile.maxBeltMk,
+          floorIndex: 0,
+          x1: 0,
+          y1: outBusY,
+          z1: outBusZ,
+          x2: widthMeters,
+          y2: outBusY,
+          z2: outBusZ,
+          isPassThrough: true,
         });
-        const dstRightX = allocRightLaneX(0);
-        const exitY = options.modularTileable ? outBusY : shaftApproachY;
-        pushConduitPolyline(
-          [
-            [liftPos.x, liftPos.y, dstRouteZ],
-            [liftPos.x, shaftApproachY, dstRouteZ],
-            [dstRightX, shaftApproachY, dstRouteZ],
-            [dstRightX, exitY, dstRouteZ],
-            [targetX, exitY, options.modularTileable ? targetZ : dstRouteZ],
-          ],
-          { ...outMeta, floorIndex: 0 }
-        );
-        if (!options.modularTileable) {
-          ports.push({
-            id: `pt_final_out`,
-            kind: 'output',
-            itemId: primaryFinal.itemId,
-            label: `${t(outItem?.name, locale)} OUT`,
-            color: outColor,
-            x: widthMeters,
-            y: exitY,
-            z: dstRouteZ,
-            ratePerMin: primaryFinal.ratePerMin,
-          });
-        }
+        junctions.push({
+          id: `bj_${jIdx++}`,
+          kind: 'merger',
+          itemId: finalOut.itemId,
+          form: 'solid',
+          color: outColor,
+          floorIndex: 0,
+          x: mergeX,
+          y: outBusY,
+          z: outBusZ,
+        });
+        ports.push({
+          id: `pt_final_out_${outIdx}`,
+          kind: 'output',
+          itemId: finalOut.itemId,
+          label: `${t(outItem?.name, locale)} OUT`,
+          color: outColor,
+          x: widthMeters,
+          y: outBusY,
+          z: outBusZ,
+          ratePerMin: finalOut.ratePerMin,
+        });
       }
-    }
-
-    if (options.modularTileable && outForm === 'solid') {
-      conduits.push({
-        id: `bc_${cIdx++}`,
-        ...outMeta,
-        mk: profile.maxBeltMk,
-        floorIndex: 0,
-        x1: 0,
-        y1: outBusY,
-        z1: outBusZ,
-        x2: widthMeters,
-        y2: outBusY,
-        z2: outBusZ,
-        isPassThrough: true,
-      });
-      junctions.push({
-        id: `bj_${jIdx++}`,
-        kind: 'merger',
-        itemId: primaryFinal.itemId,
-        form: 'solid',
-        color: outColor,
-        floorIndex: 0,
-        x: mergeX,
-        y: outBusY,
-        z: outBusZ,
-      });
-      ports.push({
-        id: `pt_final_out`,
-        kind: 'output',
-        itemId: primaryFinal.itemId,
-        label: `${t(outItem?.name, locale)} OUT`,
-        color: outColor,
-        x: widthMeters,
-        y: outBusY,
-        z: outBusZ,
-        ratePerMin: primaryFinal.ratePerMin,
-      });
-    }
+    });
   }
 
   const totalHeightMeters = floorBuckets.reduce((s, fb) => s + fb.floorHeight, 0);
@@ -2624,18 +2737,22 @@ export async function buildFullFactorySbpBinary(
     objects.push(makeEntity(tp, `FF_Junc_${idx}`, cx(j.x), cy(j.y), cz(j.z)));
   });
 
-  // 4. Horizontal Belts & Pipes
+  // 4. Horizontal Belts, Pipes & Vertical Mini-Lifts
   plan.conduits.forEach((c, idx) => {
     const isPipe = c.kind === 'pipe';
+    const isVerticalLift =
+      !isPipe && Math.hypot(c.x2 - c.x1, c.y2 - c.y1) < 0.12 && Math.abs(c.z2 - c.z1) >= 0.7;
     const tp = isPipe
       ? PIPE_TYPE_PATHS[c.mk] || PIPE_TYPE_PATHS[1]
+      : isVerticalLift
+      ? LIFT_TYPE_PATHS[c.mk] || LIFT_TYPE_PATHS[1]
       : BELT_TYPE_PATHS[c.mk] || BELT_TYPE_PATHS[1];
     const ent = makeEntity(
       tp,
       `FF_Cond_${idx}`,
       cx((c.x1 + c.x2) / 2),
       cy((c.y1 + c.y2) / 2),
-      cz((c.z1 + c.z2) / 2)
+      cz(isVerticalLift ? Math.min(c.z1, c.z2) : (c.z1 + c.z2) / 2)
     );
     if (!isPipe) {
       (ent as any).specialProperties = { type: 'ConveyorSpecialProperties' };

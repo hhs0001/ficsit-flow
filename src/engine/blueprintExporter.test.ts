@@ -219,4 +219,80 @@ describe('Satisfactory Blueprint (.sbp/.sbpcfg) Exporter', () => {
     expect(flatPlan.clippingStats.conduitConduitOverlaps).toBe(0);
     expect(flatPlan.clippingStats.totalOverlaps).toBe(0);
   });
+
+  it('handles complex 3-target Space Elevator mega-factory (Fábrica 3) with EXT imports, 3 Output Storages, legal Power Poles & 0 clippings', async () => {
+    const profile = createProfileForPhase(2);
+    const config: FactoryConfig = {
+      id: 'fabrica-3-stress',
+      name: 'Fábrica 3',
+      targets: [
+        { id: 't1', kind: 'item', itemId: 'Desc_SpaceElevatorPart_2_C', mode: 'exact', ratePerMin: 10 },
+        { id: 't2', kind: 'item', itemId: 'Desc_SpaceElevatorPart_3_C', mode: 'exact', ratePerMin: 1 },
+        { id: 't3', kind: 'item', itemId: 'Desc_SpaceElevatorPart_1_C', mode: 'exact', ratePerMin: 10 },
+      ],
+      resourceLimits: [],
+      externalInputs: [
+        { itemId: 'Desc_SteelPlate_C', ratePerMin: 32.727 },
+        { itemId: 'Desc_SteelPipe_C', ratePerMin: 32.727 },
+        { itemId: 'Desc_ModularFrame_C', ratePerMin: 10 },
+      ],
+      objective: 'resources',
+      autoUnderclock: true,
+      manifoldStyle: 'manifold',
+      clockOverrides: {},
+      somersloopOverrides: {},
+      builtChecklist: {},
+    };
+
+    const solved = await solveFactory(config, profile);
+    expect(solved.status).toBe('optimal');
+    expect(solved.finalOutputs.length).toBe(3);
+
+    const megaPlan = planFactoryBlueprint(
+      solved,
+      profile,
+      config.name,
+      {
+        widthFoundations: 10,
+        lengthFoundations: 10,
+        vertical: true,
+        modularTileable: true,
+        includeOutputStorage: true,
+        includePowerGrid: true,
+        includeWalls: false,
+        includeExtractors: false,
+        noClipping: true,
+      },
+      'pt-BR'
+    );
+
+    // All 3 final outputs must have their own Output Storage Container + OUT port!
+    expect(megaPlan.stats.storages).toBe(3);
+    expect(megaPlan.ports.filter((p) => p.kind === 'output').length).toBe(3);
+    // All imported EXT belts + raw resources must have pass-in ports!
+    expect(megaPlan.ports.some((p) => p.kind === 'pass-in' && p.itemId === 'Desc_ModularFrame_C')).toBe(true);
+    expect(megaPlan.ports.some((p) => p.kind === 'pass-in' && p.itemId === 'Desc_SteelPlate_C')).toBe(true);
+    // Zero clippings across ALL 7 categories (including belt×belt, junction×junction, and conduit roof!)
+    expect(megaPlan.clippingStats).toEqual({
+      machineMachineOverlaps: 0,
+      machineJunctionOverlaps: 0,
+      junctionJunctionOverlaps: 0,
+      machineConduitOverlaps: 0,
+      conduitConduitOverlaps: 0,
+      machineLiftOverlaps: 0,
+      liftLiftOverlaps: 0,
+      roofOverlaps: 0,
+      totalOverlaps: 0,
+    });
+    // Strict Power Pole legal connection cap per pole Mk (Mk.1<=4, Mk.2<=7, Mk.3<=10)!
+    const poleConnCounts = new Array<number>(megaPlan.powerPoles.length).fill(0);
+    for (const w of megaPlan.powerWires) {
+      poleConnCounts[w.sourceIdx] = (poleConnCounts[w.sourceIdx] ?? 0) + 1;
+      if (w.targetIsPole) poleConnCounts[w.targetIdx] = (poleConnCounts[w.targetIdx] ?? 0) + 1;
+    }
+    megaPlan.powerPoles.forEach((pole, idx) => {
+      const legalCap = pole.mk === 3 ? 10 : pole.mk === 2 ? 7 : 4;
+      expect(poleConnCounts[idx]).toBeLessThanOrEqual(legalCap);
+    });
+  });
 });

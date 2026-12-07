@@ -542,6 +542,8 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
     const clickables: THREE.Object3D[] = [];
     const animatedTokens: AnimatedToken[] = [];
     const maxVisibleFloor = floorSlice === null ? plan.floorCount - 1 : floorSlice;
+    const isFloorVisible = (flIdx: number) =>
+      floorSlice === null ? true : flIdx === floorSlice;
 
     // 1. Holographic Satisfactory Blueprint Designer Wireframe Cage(s)
     if (showCage) {
@@ -606,7 +608,7 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
 
       // 2a. Foundations per visible floor
       for (const f of plan.foundations) {
-        if (f.floorIndex > maxVisibleFloor) continue;
+        if (!isFloorVisible(f.floorIndex)) continue;
         const isCurrentTopSlice = floorSlice !== null && f.floorIndex === floorSlice;
         const slabMat = new THREE.MeshStandardMaterial({
           map: foundationTex,
@@ -666,7 +668,7 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
 
       // 2c. Machines & Storage Containers
       for (const m of plan.machines) {
-        if (m.floorIndex > maxVisibleFloor) continue;
+        if (!isFloorVisible(m.floorIndex)) continue;
         const meshGroup = buildBpMachineMesh(m);
         meshGroup.position.set(m.x, m.z, m.y);
         meshGroup.userData = { entity: { kind: 'machine', machine: m, copyIndex: c } satisfies SelectedBpEntity };
@@ -690,7 +692,7 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
 
       // 2d. Splitters, Mergers & Pipe Junctions
       for (const j of plan.junctions) {
-        if (j.floorIndex > maxVisibleFloor) continue;
+        if (!isFloorVisible(j.floorIndex)) continue;
         const col =
           j.kind === 'splitter' ? '#f59e0b' : j.kind === 'merger' ? '#10b981' : '#38bdf8';
         const jMat = new THREE.MeshStandardMaterial({
@@ -706,15 +708,64 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
         copyGroup.add(mesh);
       }
 
-      // 2e. Horizontal Belts & Pipes
+      // 2e. Horizontal Belts, Pipes & Vertical Mini Conveyor Lifts
       for (const b of plan.conduits) {
-        if (b.floorIndex > maxVisibleFloor) continue;
+        if (!isFloorVisible(b.floorIndex)) continue;
         const p1 = new THREE.Vector3(b.x1, b.z1, b.y1);
         const p2 = new THREE.Vector3(b.x2, b.z2, b.y2);
         const dist = p1.distanceTo(p2);
         if (dist < 0.08) continue;
 
         const col = new THREE.Color(b.color || '#f59e0b');
+        const horizDist = Math.hypot(b.x2 - b.x1, b.y2 - b.y1);
+        const vertDelta = Math.abs(b.z2 - b.z1);
+
+        // Render vertical belt transitions as REAL Satisfactory Mini Conveyor Lifts (never flat belts standing on edge!)
+        if (b.kind === 'belt' && horizDist < 0.12 && vertDelta >= 0.65) {
+          const zBot = Math.min(b.z1, b.z2);
+          const zTop = Math.max(b.z1, b.z2);
+          const miniLift: Bp3DLift = {
+            id: `mini_${b.id}`,
+            itemId: b.itemId,
+            itemName: b.itemName,
+            form: b.form,
+            color: b.color,
+            mk: b.mk,
+            ratePerMin: b.ratePerMin,
+            fromFloor: b.floorIndex,
+            toFloor: b.floorIndex,
+            x: b.x1,
+            y: b.y1,
+            zBottom: zBot,
+            zTop,
+            direction: b.z2 >= b.z1 ? 'up' : 'down',
+          };
+          const miniMesh = buildBpLiftMesh(miniLift);
+          miniMesh.scale.set(0.72, 1, 0.72);
+          miniMesh.position.set(b.x1, zBot, b.y1);
+          copyGroup.add(miniMesh);
+
+          const tokenMat = new THREE.MeshStandardMaterial({
+            color: col,
+            emissive: col,
+            emissiveIntensity: 0.65,
+          });
+          const count = Math.max(1, Math.min(3, Math.floor(vertDelta / 2.2)));
+          for (let k = 0; k < count; k++) {
+            const token = new THREE.Mesh(crateGeom, tokenMat);
+            token.position.copy(p1);
+            copyGroup.add(token);
+            animatedTokens.push({
+              mesh: token,
+              start: p1.clone(),
+              end: p2.clone(),
+              phase: k / count,
+              speed: 0.45,
+            });
+          }
+          continue;
+        }
+
         const mat = new THREE.MeshStandardMaterial({
           color: b.kind === 'belt' ? '#263244' : col,
           roughness: b.kind === 'belt' ? 0.65 : 0.3,
@@ -768,16 +819,18 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
       // 2f. Vertical Conveyor Lifts (climbing between floors!)
       for (const lift of plan.lifts) {
         const minF = Math.min(lift.fromFloor, lift.toFloor);
-        if (minF > maxVisibleFloor) continue;
-        const clippedTop =
-          floorSlice !== null && Math.max(lift.fromFloor, lift.toFloor) > maxVisibleFloor
-            ? (plan.floors[maxVisibleFloor]?.zBaseMeters ?? 0) +
-              (plan.floors[maxVisibleFloor]?.floorHeightMeters ?? 8)
-            : lift.zTop;
+        const maxF = Math.max(lift.fromFloor, lift.toFloor);
+        if (floorSlice !== null && (floorSlice < minF || floorSlice > maxF)) continue;
+        const sliceFloor = floorSlice !== null ? plan.floors[floorSlice] : null;
+        const clippedBot = sliceFloor ? Math.max(lift.zBottom, sliceFloor.zBaseMeters) : lift.zBottom;
+        const clippedTop = sliceFloor
+          ? Math.min(lift.zTop, sliceFloor.zBaseMeters + sliceFloor.floorHeightMeters)
+          : lift.zTop;
+        if (clippedTop - clippedBot < 0.5) continue;
 
-        const liftView: Bp3DLift = { ...lift, zTop: Math.max(lift.zBottom + 2, clippedTop) };
+        const liftView: Bp3DLift = { ...lift, zBottom: clippedBot, zTop: Math.max(clippedBot + 1.4, clippedTop) };
         const liftGroup = buildBpLiftMesh(liftView);
-        liftGroup.position.set(lift.x, lift.zBottom, lift.y);
+        liftGroup.position.set(lift.x, liftView.zBottom, lift.y);
         liftGroup.userData = { entity: { kind: 'lift', lift, copyIndex: c } satisfies SelectedBpEntity };
         liftGroup.traverse((ch) => {
           ch.userData = liftGroup.userData;
@@ -794,15 +847,15 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
         });
         const vStart = new THREE.Vector3(
           lift.x,
-          lift.direction === 'up' ? lift.zBottom + 0.5 : liftView.zTop - 0.5,
+          lift.direction === 'up' ? liftView.zBottom + 0.5 : liftView.zTop - 0.5,
           lift.y
         );
         const vEnd = new THREE.Vector3(
           lift.x,
-          lift.direction === 'up' ? liftView.zTop - 0.5 : lift.zBottom + 0.5,
+          lift.direction === 'up' ? liftView.zTop - 0.5 : liftView.zBottom + 0.5,
           lift.y
         );
-        const tokenCount = Math.max(2, Math.min(5, Math.floor((liftView.zTop - lift.zBottom) / 2.6)));
+        const tokenCount = Math.max(1, Math.min(5, Math.floor((liftView.zTop - liftView.zBottom) / 2.6)));
         for (let k = 0; k < tokenCount; k++) {
           const tMesh = new THREE.Mesh(lift.form === 'solid' ? crateGeom : dropletGeom, liftTokenMat);
           copyGroup.add(tMesh);
@@ -824,7 +877,7 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
           roughness: 0.3,
         });
         for (const fh of plan.floorHoles) {
-          if (fh.floorIndex > maxVisibleFloor) continue;
+          if (!isFloorVisible(fh.floorIndex)) continue;
           const ring = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.72, 2.1), holeFrameMat);
           ring.position.set(fh.x, fh.z - 0.25, fh.y);
           copyGroup.add(ring);
@@ -846,7 +899,7 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
           emissiveIntensity: 0.85,
         });
         for (const p of plan.powerPoles) {
-          if (p.floorIndex > maxVisibleFloor) continue;
+          if (!isFloorVisible(p.floorIndex)) continue;
           const poleH = p.height || 6.8;
           const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.45, 0.75), poleBaseMat);
           plinth.position.set(p.x, p.z + 0.225, p.y);
@@ -873,12 +926,13 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
         }
 
         const wireMat = new THREE.LineBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.48 });
+        const minZVisible = floorSlice !== null ? (plan.floors[floorSlice]?.zBaseMeters ?? 0) - 0.5 : -10;
         const maxZVisible =
           (plan.floors[maxVisibleFloor]?.zBaseMeters ?? 0) +
           (plan.floors[maxVisibleFloor]?.floorHeightMeters ?? 10) +
           2;
         for (const w of plan.powerWires) {
-          if (w.z1 > maxZVisible || w.z2 > maxZVisible) continue;
+          if (w.z1 < minZVisible || w.z2 < minZVisible || w.z1 > maxZVisible || w.z2 > maxZVisible) continue;
           const p1 = new THREE.Vector3(w.x1, w.z1, w.y1);
           const p2 = new THREE.Vector3(w.x2, w.z2, w.y2);
           const mid = p1.clone().add(p2).multiplyScalar(0.5);
@@ -891,6 +945,7 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
 
       // 2h. Input / Output & Modular Pass-Through Port Markers
       for (const port of plan.ports) {
+        if (floorSlice !== null && floorSlice !== 0) continue;
         const portColor =
           port.kind === 'output' || port.kind === 'pass-out' ? '#10b981' : '#f59e0b';
         const coneMat = new THREE.MeshStandardMaterial({
@@ -930,11 +985,14 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
       }
     }
 
-    // Initial Camera Positioning
+    // Initial Camera Positioning (auto-focuses onto the isolated floor when floorSlice is set!)
     const cx = totalW / 2;
-    const cy = Math.max(4, plan.totalHeightMeters * 0.42);
+    const activeFl = floorSlice !== null ? plan.floors[floorSlice] : null;
+    const cy = activeFl ? activeFl.zBaseMeters + 5 : Math.max(4, plan.totalHeightMeters * 0.42);
     const cz = plan.lengthMeters / 2;
-    const span = Math.max(totalW, plan.lengthMeters, plan.totalHeightMeters, plan.currentDesignerMeters);
+    const span = activeFl
+      ? Math.max(totalW, plan.lengthMeters, 32)
+      : Math.max(totalW, plan.lengthMeters, plan.totalHeightMeters, plan.currentDesignerMeters);
     controls.target.set(cx, cy, cz);
     camera.position.set(cx + span * 0.92, cy + span * 0.78, cz + span * 0.98);
     controls.update();
