@@ -278,6 +278,28 @@ function buildBpMachineMesh(m: Bp3DMachine): THREE.Group {
     group.add(gantry);
   }
 
+  // Physical ground-level Intake (-Z) & Output (+Z) Port Chutes matching real Satisfactory side-by-side ports!
+  const socketBodyMat = new THREE.MeshStandardMaterial({ color: '#0f172a', metalness: 0.65, roughness: 0.35 });
+  const inRimMat = new THREE.MeshBasicMaterial({ color: '#f59e0b' });
+  const outRimMat = new THREE.MeshBasicMaterial({ color: '#10b981' });
+
+  for (const px of m.inputPortOffsets ?? [0]) {
+    const hood = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.2, 0.36), socketBodyMat);
+    hood.position.set(px, 1.1, -m.length / 2 + 0.08);
+    group.add(hood);
+    const rim = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.16, 0.4), inRimMat);
+    rim.position.set(px, 1.72, -m.length / 2 + 0.08);
+    group.add(rim);
+  }
+  for (const px of m.outputPortOffsets ?? [0]) {
+    const hood = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.2, 0.36), socketBodyMat);
+    hood.position.set(px, 1.1, m.length / 2 - 0.08);
+    group.add(hood);
+    const rim = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.16, 0.4), outRimMat);
+    rim.position.set(px, 1.72, m.length / 2 - 0.08);
+    group.add(rim);
+  }
+
   // Green / Purple (Somersloop) status beacon on roof
   const beaconColor = m.somersloops > 0 ? '#a855f7' : '#22c55e';
   const beaconMat = new THREE.MeshStandardMaterial({
@@ -814,23 +836,38 @@ export const BlueprintStudioPanel: React.FC<BlueprintStudioPanelProps> = ({ solv
         }
       }
 
-      // 2g. Integrated Power Poles & Catenary Power Lines
+      // 2g. Integrated Daisy-Chained Power Poles (Mk.1 / Mk.2 / Mk.3) & Power Lines
       if (options.includePowerGrid) {
-        const poleMat = new THREE.MeshStandardMaterial({ color: '#64748b', metalness: 0.65, roughness: 0.35 });
+        const poleBaseMat = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.5, roughness: 0.5 });
+        const poleMat = new THREE.MeshStandardMaterial({ color: '#64748b', metalness: 0.68, roughness: 0.32 });
         const tipMat = new THREE.MeshStandardMaterial({
           color: '#38bdf8',
           emissive: '#38bdf8',
-          emissiveIntensity: 0.8,
+          emissiveIntensity: 0.85,
         });
         for (const p of plan.powerPoles) {
           if (p.floorIndex > maxVisibleFloor) continue;
-          const flH = plan.floors[p.floorIndex]?.floorHeightMeters ?? 12;
-          const poleH = plan.options.noClipping ? Math.max(6.2, flH - 1.6) : 4.5;
-          const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.24, poleH, 8), poleMat);
+          const poleH = p.height || 6.8;
+          const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.45, 0.75), poleBaseMat);
+          plinth.position.set(p.x, p.z + 0.225, p.y);
+          copyGroup.add(plinth);
+
+          const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.2, poleH, 8), poleMat);
           pole.position.set(p.x, p.z + poleH / 2, p.y);
           copyGroup.add(pole);
 
-          const tip = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 8), tipMat);
+          // Mk.1 (amber) / Mk.2 (silver) / Mk.3 (gold) collar ring
+          const mkHex = p.mk === 3 ? '#facc15' : p.mk === 2 ? '#e2e8f0' : '#f59e0b';
+          const ringMat = new THREE.MeshStandardMaterial({
+            color: mkHex,
+            emissive: mkHex,
+            emissiveIntensity: 0.35,
+          });
+          const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.28, 10), ringMat);
+          collar.position.set(p.x, p.z + poleH - 0.65, p.y);
+          copyGroup.add(collar);
+
+          const tip = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 8), tipMat);
           tip.position.set(p.x, p.z + poleH, p.y);
           copyGroup.add(tip);
         }

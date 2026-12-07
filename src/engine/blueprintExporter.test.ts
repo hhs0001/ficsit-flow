@@ -99,9 +99,10 @@ describe('Satisfactory Blueprint (.sbp/.sbpcfg) Exporter', () => {
     expect(verticalCleanPlan.ports.some((p) => p.kind === 'pass-in')).toBe(true);
     expect(verticalCleanPlan.ports.some((p) => p.kind === 'pass-out')).toBe(true);
     expect(verticalCleanPlan.powerPoles.some((p) => p.isModularEdge)).toBe(true);
-    // Mathematical 3D AABB Zero-Clipping Guarantee (including Belt × Belt!)
+    // Mathematical 3D AABB Zero-Clipping Guarantee (including Belt × Belt & Splitter × Splitter!)
     expect(verticalCleanPlan.clippingStats.machineMachineOverlaps).toBe(0);
     expect(verticalCleanPlan.clippingStats.machineJunctionOverlaps).toBe(0);
+    expect(verticalCleanPlan.clippingStats.junctionJunctionOverlaps).toBe(0);
     expect(verticalCleanPlan.clippingStats.machineConduitOverlaps).toBe(0);
     expect(verticalCleanPlan.clippingStats.conduitConduitOverlaps).toBe(0);
     expect(verticalCleanPlan.clippingStats.machineLiftOverlaps).toBe(0);
@@ -110,6 +111,24 @@ describe('Satisfactory Blueprint (.sbp/.sbpcfg) Exporter', () => {
     expect(verticalCleanPlan.clippingStats.totalOverlaps).toBe(0);
     // Final OUT port always wired!
     expect(verticalCleanPlan.ports.some((p) => p.kind === 'output')).toBe(true);
+
+    // Real Satisfactory multi-input side-by-side ports (Assemblers have 2 distinct horizontal ports!)
+    const assembler = verticalCleanPlan.machines.find((m) => m.machineId === 'Build_AssemblerMk1_C');
+    expect(assembler).toBeDefined();
+    expect(assembler!.inputPortOffsets?.length).toBe(2);
+    expect(
+      Math.abs((assembler!.inputPortOffsets![1] ?? 0) - (assembler!.inputPortOffsets![0] ?? 0))
+    ).toBeGreaterThanOrEqual(3.0);
+
+    // Real Satisfactory Power Pole Mk.1 legal connection cap (<= 4 wires per pole, ZERO spiderweb!)
+    const poleConnCounts = new Array<number>(verticalCleanPlan.powerPoles.length).fill(0);
+    for (const w of verticalCleanPlan.powerWires) {
+      poleConnCounts[w.sourceIdx] = (poleConnCounts[w.sourceIdx] ?? 0) + 1;
+      if (w.targetIsPole) {
+        poleConnCounts[w.targetIdx] = (poleConnCounts[w.targetIdx] ?? 0) + 1;
+      }
+    }
+    expect(Math.max(...poleConnCounts)).toBeLessThanOrEqual(4);
 
     // Binary .sbp + .sbpcfg round-trip verification!
     const bin = await buildFullFactorySbpBinary(verticalCleanPlan, profile);

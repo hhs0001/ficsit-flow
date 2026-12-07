@@ -55,6 +55,9 @@ export interface Bp3DMachine {
   somersloops: number;
   isStorage?: boolean;
   isPowerNode?: boolean;
+  /** Real horizontal port X offsets relative to machine center (for 3D port sockets!) */
+  inputPortOffsets?: number[];
+  outputPortOffsets?: number[];
 }
 
 export interface Bp3DJunction {
@@ -108,6 +111,8 @@ export interface Bp3DLift {
 export interface Bp3DPowerPole {
   id: string;
   floorIndex: number;
+  mk: 1 | 2 | 3;
+  height: number;
   x: number;
   y: number;
   z: number;
@@ -151,6 +156,7 @@ export interface Bp3DFloorHole {
 export interface BlueprintClippingStats {
   machineMachineOverlaps: number;
   machineJunctionOverlaps: number;
+  junctionJunctionOverlaps: number;
   machineConduitOverlaps: number;
   conduitConduitOverlaps: number;
   machineLiftOverlaps: number;
@@ -269,8 +275,11 @@ const PIPE_JUNCTION_TYPE_PATH =
   '/Game/FactoryGame/Buildable/Factory/PipeJunction/Build_PipelineJunction_Cross.Build_PipelineJunction_Cross_C';
 const FOUNDATION_TYPE_PATH =
   '/Game/FactoryGame/Buildable/Building/Foundation/Build_Foundation_8x1_01.Build_Foundation_8x1_01_C';
-const POWER_POLE_TYPE_PATH =
-  '/Game/FactoryGame/Buildable/Factory/PowerPoleMk1/Build_PowerPoleMk1.Build_PowerPoleMk1_C';
+const POWER_POLE_TYPE_PATHS: Record<1 | 2 | 3, string> = {
+  1: '/Game/FactoryGame/Buildable/Factory/PowerPoleMk1/Build_PowerPoleMk1.Build_PowerPoleMk1_C',
+  2: '/Game/FactoryGame/Buildable/Factory/PowerPoleMk2/Build_PowerPoleMk2.Build_PowerPoleMk2_C',
+  3: '/Game/FactoryGame/Buildable/Factory/PowerPoleMk3/Build_PowerPoleMk3.Build_PowerPoleMk3_C',
+};
 const POWER_LINE_TYPE_PATH =
   '/Game/FactoryGame/Buildable/Factory/PowerLine/Build_PowerLine.Build_PowerLine_C';
 
@@ -451,6 +460,7 @@ export function auditBlueprintClipping(
 ): BlueprintClippingStats {
   let machineMachineOverlaps = 0;
   let machineJunctionOverlaps = 0;
+  let junctionJunctionOverlaps = 0;
   let machineConduitOverlaps = 0;
   let conduitConduitOverlaps = 0;
   let machineLiftOverlaps = 0;
@@ -574,6 +584,22 @@ export function auditBlueprintClipping(
     }
   }
 
+  // 5b. Splitter/Merger vs Splitter/Merger overlap (catches fused/clipping stacked junctions!)
+  for (let i = 0; i < junctions.length; i++) {
+    const a = junctions[i];
+    for (let j = i + 1; j < junctions.length; j++) {
+      const b = junctions[j];
+      if (a.floorIndex !== b.floorIndex) continue;
+      if (
+        Math.abs(a.x - b.x) < 1.6 &&
+        Math.abs(a.y - b.y) < 1.6 &&
+        Math.abs(a.z - b.z) < 1.5
+      ) {
+        junctionJunctionOverlaps++;
+      }
+    }
+  }
+
   // 6. Lift vs Lift overlap
   for (let i = 0; i < lifts.length; i++) {
     for (let j = i + 1; j < lifts.length; j++) {
@@ -590,6 +616,7 @@ export function auditBlueprintClipping(
   const totalOverlaps =
     machineMachineOverlaps +
     machineJunctionOverlaps +
+    junctionJunctionOverlaps +
     machineConduitOverlaps +
     conduitConduitOverlaps +
     machineLiftOverlaps +
@@ -599,6 +626,7 @@ export function auditBlueprintClipping(
   return {
     machineMachineOverlaps,
     machineJunctionOverlaps,
+    junctionJunctionOverlaps,
     machineConduitOverlaps,
     conduitConduitOverlaps,
     machineLiftOverlaps,
@@ -606,6 +634,20 @@ export function auditBlueprintClipping(
     roofOverlaps,
     totalOverlaps,
   };
+}
+
+/** Computes real Satisfactory horizontal side-by-side port X offsets relative to machine center */
+function getMachinePortXOffsets(machineWidth: number, portCount: number): number[] {
+  if (portCount <= 1) return [0];
+  if (portCount === 2) {
+    const off = Number(Math.max(1.4, Math.min(2.6, machineWidth * 0.22)).toFixed(2));
+    return [-off, off];
+  }
+  const usable = Math.max(2.6, machineWidth - 2.8);
+  const step = usable / (portCount - 1);
+  return Array.from({ length: portCount }, (_, idx) =>
+    Number((-usable / 2 + idx * step).toFixed(2))
+  );
 }
 
 /**
@@ -644,11 +686,17 @@ export function planFactoryBlueprint(
     ? 2.4
     : 1.0;
 
-  const inAisle = noClip ? 2.8 : 1.4;
-  const outAisle = noClip ? 2.8 : 1.4;
-  const gapX = noClip ? 1.2 : 0.6;
+  const inAisle = noClip ? 3.8 : 1.4;
+  const outAisle = noClip ? 3.4 : 1.4;
+  const gapX = noClip ? 1.4 : 0.6;
   const shelfGapY = noClip ? 2.8 : 1.2;
-  const rowGapX = noClip ? 2.2 : 1.4;
+  const rowGapX = noClip ? 2.4 : 1.4;
+
+  // Real Satisfactory Power Pole Mk & legal connection caps (Mk.1=4, Mk.2=7, Mk.3=10)
+  const poleMk: 1 | 2 | 3 = profile.maxTier >= 6 ? 3 : profile.maxTier >= 4 ? 2 : 1;
+  const maxPoleConnections = poleMk === 3 ? 10 : poleMk === 2 ? 7 : 4;
+  const maxMachinesPerRowPole = Math.max(2, maxPoleConnections - 2); // 2 slots reserved for daisy-chain in/out!
+  const poleHeightMeters = 6.8;
 
   // In noClipping mode, ensure the footprint can fit the widest & deepest machine at true real scale!
   let maxNeededW = 10;
@@ -953,13 +1001,16 @@ export function planFactoryBlueprint(
     outY: number;
     hasLeftSibling: boolean;
     hasRightSibling: boolean;
-    /** Stacked input manifold Z per itemId (for multi-input machines like Assemblers/Manufacturers) */
+    /** Stacked input manifold Z per itemId (2.0m step so Splitters never overlap!) */
     inZByItemId: Record<string, number>;
-    /** Input index order per itemId (0..N-1) for waterfall drop X staggering */
+    /** Real leftmost port X per input itemId (side-by-side ground-level ports!) */
+    inXByItemId: Record<string, number>;
+    /** Input index order per itemId (0..N-1) */
     inIdxByItemId: Record<string, number>;
     totalInputs: number;
-    /** Output manifold Z per itemId */
+    /** Output manifold Z & rightmost port X per itemId */
     outZByItemId: Record<string, number>;
+    outXByItemId: Record<string, number>;
   }
   const stageAnchors = new Map<string, StageAnchor>();
   const stageAllRows = new Map<string, StageAnchor[]>();
@@ -1050,15 +1101,13 @@ export function planFactoryBlueprint(
     }
   };
 
-  // Helper to compute waterfall drop X for multi-input targets so highest input Z drops closest to inX
+  // Helper to compute exact drop X for multi-input targets (drops cleanly right at that input's portX!)
   const getInputDropX = (dst: StageAnchor, itemId: string): number => {
-    const idx = dst.inIdxByItemId[itemId] ?? 0;
-    const total = Math.max(1, dst.totalInputs);
-    if (!noClip || total <= 1) return dst.inX;
-    return Number(Math.max(leftCorridorX - 0.1, dst.inX - 0.85 - (total - 1 - idx) * 0.85).toFixed(2));
+    const portX = dst.inXByItemId[itemId] ?? dst.inX;
+    return portX;
   };
 
-  // 1. Place Floor Foundations, Machines, Stacked Multi-Input Manifolds, and Floor Power Poles
+  // 1. Place Floor Foundations, Machines, Real Side-by-Side Multi-Port Manifolds, and Daisy-Chained Power Poles
   for (const fb of floorBuckets) {
     floorManifoldTopZ.set(fb.floorIndex, fb.zBase + 1.1);
 
@@ -1076,17 +1125,20 @@ export function planFactoryBlueprint(
       }
     }
 
-    // Floor Power Poles (cleanly in Front/Side corridor, overhead wire height in noClipping mode!)
-    const floorPoleIndices: number[] = [];
-    const poleTopOffset = noClip ? Math.max(6.2, fb.floorHeight - 1.6) : 4.5;
-    const poleY = noClip ? 0.6 : 1.2;
+    // Floor Power Trunk Pole(s) — true Satisfactory 6.8m height, strictly respecting Mk.1(4)/Mk.2(7)/Mk.3(10) caps!
+    // Chain order: prevFloorRiser -> floorRiser -> (optional rightModularEdge) -> Row1Pole1 -> Row1Pole2 -> Row2Pole1...
+    let lastChainPoleIdx: number | null = null;
+    const poleY = noClip ? 0.65 : 1.2;
 
     if (options.includePowerGrid) {
+      let floorRiserIdx: number;
       if (options.modularTileable) {
         const leftPoleIdx = powerPoles.length;
         powerPoles.push({
           id: `pole_${pIdx++}`,
           floorIndex: fb.floorIndex,
+          mk: poleMk,
+          height: poleHeightMeters,
           x: 0.75,
           y: poleY,
           z: fb.zBase,
@@ -1096,55 +1148,60 @@ export function planFactoryBlueprint(
         powerPoles.push({
           id: `pole_${pIdx++}`,
           floorIndex: fb.floorIndex,
+          mk: poleMk,
+          height: poleHeightMeters,
           x: widthMeters - 0.75,
           y: poleY,
           z: fb.zBase,
           isModularEdge: true,
         });
-        floorPoleIndices.push(leftPoleIdx, rightPoleIdx);
+        // Connect left edge pole <-> right edge pole (1 connection each)
         powerWires.push({
           id: `pw_${wIdx++}`,
           x1: powerPoles[leftPoleIdx].x,
           y1: powerPoles[leftPoleIdx].y,
-          z1: fb.zBase + poleTopOffset,
+          z1: fb.zBase + poleHeightMeters,
           x2: powerPoles[rightPoleIdx].x,
           y2: powerPoles[rightPoleIdx].y,
-          z2: fb.zBase + poleTopOffset,
+          z2: fb.zBase + poleHeightMeters,
           sourceIdx: leftPoleIdx,
           targetIdx: rightPoleIdx,
           targetIsPole: true,
         });
+        floorRiserIdx = leftPoleIdx;
+        // Start row daisy-chain from rightEdgePole (leaving leftEdgePole <= 3 conn even with floor below + floor above!)
+        lastChainPoleIdx = rightPoleIdx;
       } else {
-        const midPoleIdx = powerPoles.length;
+        const riserIdx = powerPoles.length;
         powerPoles.push({
           id: `pole_${pIdx++}`,
           floorIndex: fb.floorIndex,
+          mk: poleMk,
+          height: poleHeightMeters,
           x: widthMeters - 0.85,
           y: poleY,
           z: fb.zBase,
         });
-        floorPoleIndices.push(midPoleIdx);
+        floorRiserIdx = riserIdx;
+        lastChainPoleIdx = riserIdx;
       }
 
+      // Connect vertically to previous floor's riser pole!
       if (fb.floorIndex > 0) {
         const prevFloorPoleIdx = powerPoles.findIndex((pp) => pp.floorIndex === fb.floorIndex - 1);
-        const curPoleIdx = floorPoleIndices[0];
-        if (prevFloorPoleIdx >= 0 && curPoleIdx !== undefined) {
+        if (prevFloorPoleIdx >= 0) {
           const pA = powerPoles[prevFloorPoleIdx];
-          const pB = powerPoles[curPoleIdx];
-          const prevPoleTop = noClip
-            ? Math.max(6.2, (floorBuckets[fb.floorIndex - 1]?.floorHeight ?? 16) - 1.6)
-            : 4.5;
+          const pB = powerPoles[floorRiserIdx];
           powerWires.push({
             id: `pw_${wIdx++}`,
             x1: pA.x,
             y1: pA.y,
-            z1: pA.z + prevPoleTop,
+            z1: pA.z + pA.height,
             x2: pB.x,
             y2: pB.y,
-            z2: pB.z + poleTopOffset,
+            z2: pB.z + pB.height,
             sourceIdx: prevFloorPoleIdx,
-            targetIdx: curPoleIdx,
+            targetIdx: floorRiserIdx,
             targetIsPole: true,
           });
         }
@@ -1215,9 +1272,11 @@ export function planFactoryBlueprint(
           hasLeftSibling,
           hasRightSibling,
           inZByItemId: {},
+          inXByItemId: {},
           inIdxByItemId: {},
           totalInputs: 1,
           outZByItemId: {},
+          outXByItemId: {},
           frontPortY: Number(machineFrontY.toFixed(2)),
           backPortY: Number((machineFrontY + stage.machineL).toFixed(2)),
         };
@@ -1227,21 +1286,27 @@ export function planFactoryBlueprint(
       const node = stage.node!;
       const inputsList = noClip ? node.inputs : node.inputs.slice(0, 1);
       const outputsList = noClip ? node.outputs : node.outputs.slice(0, 1);
+      const inPortOffsets = getMachinePortXOffsets(stage.machineW, inputsList.length);
+      const outPortOffsets = getMachinePortXOffsets(stage.machineW, outputsList.length);
 
       const inZByItemId: Record<string, number> = {};
+      const inXByItemId: Record<string, number> = {};
       const inIdxByItemId: Record<string, number> = {};
       const outZByItemId: Record<string, number> = {};
+      const outXByItemId: Record<string, number> = {};
 
+      // Use real Satisfactory 2.0m vertical step between stacked Splitters/Mergers so they NEVER fuse!
+      const manifoldZStep = noClip ? 2.0 : 1.15;
       inputsList.forEach((inp, inpIdx) => {
         const inForm = GAME_DATA.items[inp.itemId]?.form ?? 'solid';
-        const zVal = Number((fb.zBase + (inForm === 'solid' ? 1.1 : 1.8) + inpIdx * 1.15).toFixed(2));
+        const zVal = Number((fb.zBase + (inForm === 'solid' ? 1.1 : 1.8) + inpIdx * manifoldZStep).toFixed(2));
         inZByItemId[inp.itemId] = zVal;
         inIdxByItemId[inp.itemId] = inpIdx;
         floorManifoldTopZ.set(fb.floorIndex, Math.max(floorManifoldTopZ.get(fb.floorIndex) ?? fb.zBase + 1.1, zVal));
       });
       outputsList.forEach((outp, outIdx) => {
         const outForm = GAME_DATA.items[outp.itemId]?.form ?? 'solid';
-        const zVal = Number((fb.zBase + (outForm === 'solid' ? 1.1 : 1.8) + outIdx * 1.15).toFixed(2));
+        const zVal = Number((fb.zBase + (outForm === 'solid' ? 1.1 : 1.8) + outIdx * manifoldZStep).toFixed(2));
         outZByItemId[outp.itemId] = zVal;
         floorManifoldTopZ.set(fb.floorIndex, Math.max(floorManifoldTopZ.get(fb.floorIndex) ?? fb.zBase + 1.1, zVal));
       });
@@ -1250,6 +1315,9 @@ export function planFactoryBlueprint(
       const prevOutXByIdx: (number | null)[] = outputsList.map(() => null);
       let firstMachineX = xOffset + stage.machineW / 2;
       let lastMachineX = firstMachineX;
+
+      // Track placed machines in this row so we can mount crisp, legal Row Power Poles right beside them!
+      const rowMachineEntries: { arrayIdx: number; mx: number }[] = [];
 
       for (let i = 0; i < item.machinesInRow; i++) {
         const globalMIdx = item.startIdx + i;
@@ -1278,26 +1346,12 @@ export function planFactoryBlueprint(
           clockPercent: mClock,
           somersloops: node.somersloopsPerMachine,
           isPowerNode: node.isPowerNode,
+          inputPortOffsets: inPortOffsets,
+          outputPortOffsets: outPortOffsets,
         });
+        rowMachineEntries.push({ arrayIdx: mArrayIdx, mx });
 
-        if (options.includePowerGrid && floorPoleIndices.length > 0) {
-          const poleIdx = floorPoleIndices[i % floorPoleIndices.length];
-          const pole = powerPoles[poleIdx];
-          powerWires.push({
-            id: `pw_${wIdx++}`,
-            x1: pole.x,
-            y1: pole.y,
-            z1: pole.z + poleTopOffset,
-            x2: mx,
-            y2: machineCenterY,
-            z2: fb.zBase + stage.machineH + (noClip ? 0.35 : -0.4),
-            sourceIdx: poleIdx,
-            targetIdx: mArrayIdx,
-            targetIsPole: false,
-          });
-        }
-
-        // Input Splitter Manifolds (stacked cleanly per input item for multi-input machines!)
+        // Input Splitter Manifolds — side-by-side real ground-level ports + cleanly separated 2m stacked splitters!
         inputsList.forEach((inp, inpIdx) => {
           const inForm = GAME_DATA.items[inp.itemId]?.form ?? 'solid';
           const inColor = get3DLaneColor(inp.itemId, inForm, 1);
@@ -1306,6 +1360,9 @@ export function planFactoryBlueprint(
               ? getMinRequiredBeltMk(inp.ratePerMin, profile.maxBeltMk)
               : getMinRequiredPipeMk(inp.ratePerMin, profile.maxPipeMk);
           const inZ = inZByItemId[inp.itemId];
+          const portGroundZ = Number((fb.zBase + (inForm === 'solid' ? 1.1 : 1.8)).toFixed(2));
+          const portX = Number((mx + (inPortOffsets[inpIdx] ?? 0)).toFixed(2));
+          if (i === 0) inXByItemId[inp.itemId] = portX;
 
           if (item.machinesInRow > 1) {
             junctions.push({
@@ -1315,12 +1372,13 @@ export function planFactoryBlueprint(
               form: inForm,
               color: inColor,
               floorIndex: fb.floorIndex,
-              x: mx,
+              x: portX,
               y: inManifoldY,
               z: inZ,
             });
           }
 
+          // Feeder belt from stacked splitter (portX, inManifoldY, inZ) cleanly into REAL ground port (portX, machineFrontY, portGroundZ)!
           conduits.push({
             id: `bc_${cIdx++}`,
             kind: inForm === 'solid' ? 'belt' : 'pipe',
@@ -1331,12 +1389,12 @@ export function planFactoryBlueprint(
             mk: inMk,
             ratePerMin: Number((inp.ratePerMin / node.machineCount).toFixed(1)),
             floorIndex: fb.floorIndex,
-            x1: mx,
+            x1: portX,
             y1: inManifoldY,
             z1: inZ,
-            x2: mx,
+            x2: portX,
             y2: Number(machineFrontY.toFixed(2)),
-            z2: inZ,
+            z2: portGroundZ,
           });
 
           const prevX = prevInXByIdx[inpIdx];
@@ -1354,15 +1412,15 @@ export function planFactoryBlueprint(
               x1: prevX,
               y1: inManifoldY,
               z1: inZ,
-              x2: mx,
+              x2: portX,
               y2: inManifoldY,
               z2: inZ,
             });
           }
-          prevInXByIdx[inpIdx] = mx;
+          prevInXByIdx[inpIdx] = portX;
         });
 
-        // Output Merger Manifolds along rear aisle
+        // Output Merger Manifolds — side-by-side real ground-level ports + 2m stacked mergers!
         outputsList.forEach((outp, outIdx) => {
           const outForm = GAME_DATA.items[outp.itemId]?.form ?? 'solid';
           const outColor = get3DLaneColor(outp.itemId, outForm, 1);
@@ -1371,6 +1429,9 @@ export function planFactoryBlueprint(
               ? getMinRequiredBeltMk(outp.ratePerMin, profile.maxBeltMk)
               : getMinRequiredPipeMk(outp.ratePerMin, profile.maxPipeMk);
           const outZ = outZByItemId[outp.itemId];
+          const portGroundZ = Number((fb.zBase + (outForm === 'solid' ? 1.1 : 1.8)).toFixed(2));
+          const portX = Number((mx + (outPortOffsets[outIdx] ?? 0)).toFixed(2));
+          outXByItemId[outp.itemId] = portX;
 
           if (item.machinesInRow > 1) {
             junctions.push({
@@ -1380,7 +1441,7 @@ export function planFactoryBlueprint(
               form: outForm,
               color: outColor,
               floorIndex: fb.floorIndex,
-              x: mx,
+              x: portX,
               y: outManifoldY,
               z: outZ,
             });
@@ -1396,10 +1457,10 @@ export function planFactoryBlueprint(
             mk: outMk,
             ratePerMin: Number((outp.ratePerMin / node.machineCount).toFixed(1)),
             floorIndex: fb.floorIndex,
-            x1: mx,
+            x1: portX,
             y1: Number((machineFrontY + stage.machineL).toFixed(2)),
-            z1: outZ,
-            x2: mx,
+            z1: portGroundZ,
+            x2: portX,
             y2: outManifoldY,
             z2: outZ,
           });
@@ -1419,13 +1480,71 @@ export function planFactoryBlueprint(
               x1: prevX,
               y1: outManifoldY,
               z1: outZ,
-              x2: mx,
+              x2: portX,
               y2: outManifoldY,
               z2: outZ,
             });
           }
-          prevOutXByIdx[outIdx] = mx;
+          prevOutXByIdx[outIdx] = portX;
         });
+      }
+
+      // Place clean, legal Row-Mounted Daisy-Chained Power Poles (1 pole per 2/5/8 machines!)
+      if (options.includePowerGrid && rowMachineEntries.length > 0) {
+        const rowPoleY = Number((machineFrontY - 0.55).toFixed(2));
+        for (let g = 0; g < rowMachineEntries.length; g += maxMachinesPerRowPole) {
+          const group = rowMachineEntries.slice(g, g + maxMachinesPerRowPole);
+          // Place pole centered in the side gap between machines (never clipping a machine or feeder belt!)
+          const poleX =
+            group.length >= 2
+              ? Number(((group[0].mx + group[group.length - 1].mx) / 2).toFixed(2))
+              : Number(Math.max(leftCorridorX + 0.3, group[0].mx - stage.machineW / 2 - 0.45).toFixed(2));
+
+          const rowPoleIdx = powerPoles.length;
+          powerPoles.push({
+            id: `pole_${pIdx++}`,
+            floorIndex: fb.floorIndex,
+            mk: poleMk,
+            height: poleHeightMeters,
+            x: poleX,
+            y: rowPoleY,
+            z: fb.zBase,
+          });
+
+          // Daisy-chain from previous pole in floor chain (strictly 1 in + 1 out!)
+          if (lastChainPoleIdx !== null) {
+            const prevPole = powerPoles[lastChainPoleIdx];
+            powerWires.push({
+              id: `pw_${wIdx++}`,
+              x1: prevPole.x,
+              y1: prevPole.y,
+              z1: prevPole.z + prevPole.height,
+              x2: poleX,
+              y2: rowPoleY,
+              z2: fb.zBase + poleHeightMeters,
+              sourceIdx: lastChainPoleIdx,
+              targetIdx: rowPoleIdx,
+              targetIsPole: true,
+            });
+          }
+          lastChainPoleIdx = rowPoleIdx;
+
+          // Short, crisp power drops to each machine's actual top-front roof connector!
+          for (const gm of group) {
+            powerWires.push({
+              id: `pw_${wIdx++}`,
+              x1: poleX,
+              y1: rowPoleY,
+              z1: fb.zBase + poleHeightMeters,
+              x2: gm.mx,
+              y2: Number((machineFrontY + stage.machineL * 0.32).toFixed(2)),
+              z2: Number((fb.zBase + Math.min(stage.machineH * 0.72, 6.2)).toFixed(2)),
+              sourceIdx: rowPoleIdx,
+              targetIdx: gm.arrayIdx,
+              targetIsPole: false,
+            });
+          }
+        }
       }
 
       const anchor: StageAnchor = {
@@ -1440,9 +1559,11 @@ export function planFactoryBlueprint(
         hasLeftSibling,
         hasRightSibling,
         inZByItemId,
+        inXByItemId,
         inIdxByItemId,
         totalInputs: inputsList.length,
         outZByItemId,
+        outXByItemId,
       };
       const rowList = stageAllRows.get(node.recipeId) ?? [];
       rowList.push(anchor);
@@ -1494,6 +1615,7 @@ export function planFactoryBlueprint(
         ? getMinRequiredBeltMk(ratePerMin, profile.maxBeltMk)
         : getMinRequiredPipeMk(ratePerMin, profile.maxPipeMk);
     const zOff = form === 'solid' ? 1.1 : 1.8;
+    const srcPortX = src.outXByItemId[itemId] ?? src.outX;
     const srcPortZ = src.outZByItemId[itemId] ?? src.zBase + zOff;
     const dstPortZ = dst.inZByItemId[itemId] ?? dst.zBase + zOff;
     const dropX = getInputDropX(dst, itemId);
@@ -1513,10 +1635,10 @@ export function planFactoryBlueprint(
         const midY = (src.outY + dst.inY) / 2;
         pushConduitPolyline(
           [
-            [src.outX, src.outY, z],
-            [src.outX, midY, z],
-            [dst.inX, midY, z],
-            [dst.inX, dst.inY, z],
+            [srcPortX, src.outY, z],
+            [srcPortX, midY, z],
+            [dropX, midY, z],
+            [dropX, dst.inY, z],
           ],
           { ...metaBase, floorIndex: src.floorIndex }
         );
@@ -1529,13 +1651,12 @@ export function planFactoryBlueprint(
           const midY = Number(((src.outY + dst.inY) / 2).toFixed(2));
           pushConduitPolyline(
             [
-              [src.outX, src.outY, srcPortZ],
-              [src.outX, src.outY, routeZ],
-              [src.outX, midY, routeZ],
+              [srcPortX, src.outY, srcPortZ],
+              [srcPortX, src.outY, routeZ],
+              [srcPortX, midY, routeZ],
               [dropX, midY, routeZ],
               [dropX, dst.inY, routeZ],
               [dropX, dst.inY, dstPortZ],
-              [dst.inX, dst.inY, dstPortZ],
             ],
             { ...metaBase, floorIndex: src.floorIndex }
           );
@@ -1543,15 +1664,14 @@ export function planFactoryBlueprint(
           const laneX = allocRightLaneX(src.floorIndex);
           pushConduitPolyline(
             [
-              [src.outX, src.outY, srcPortZ],
-              [src.outX, src.outY, routeZ],
-              [src.outX, outTravelY, routeZ],
+              [srcPortX, src.outY, srcPortZ],
+              [srcPortX, src.outY, routeZ],
+              [srcPortX, outTravelY, routeZ],
               [laneX, outTravelY, routeZ],
               [laneX, inTravelY, routeZ],
               [dropX, inTravelY, routeZ],
               [dropX, dst.inY, routeZ],
               [dropX, dst.inY, dstPortZ],
-              [dst.inX, dst.inY, dstPortZ],
             ],
             { ...metaBase, floorIndex: src.floorIndex }
           );
@@ -1564,7 +1684,7 @@ export function planFactoryBlueprint(
         const dstZ = dst.zBase + zOff;
         pushConduitPolyline(
           [
-            [src.outX, src.outY, srcZ],
+            [srcPortX, src.outY, srcZ],
             [liftPos.x, src.outY, srcZ],
             [liftPos.x, liftPos.y, srcZ],
           ],
@@ -1588,8 +1708,8 @@ export function planFactoryBlueprint(
         pushConduitPolyline(
           [
             [liftPos.x, liftPos.y, dstZ],
-            [dst.inX, liftPos.y, dstZ],
-            [dst.inX, dst.inY, dstZ],
+            [dropX, liftPos.y, dstZ],
+            [dropX, dst.inY, dstZ],
           ],
           { ...metaBase, floorIndex: dst.floorIndex }
         );
@@ -1602,9 +1722,9 @@ export function planFactoryBlueprint(
 
         pushConduitPolyline(
           [
-            [src.outX, src.outY, srcPortZ],
-            [src.outX, src.outY, srcRouteZ],
-            [src.outX, outTravelY, srcRouteZ],
+            [srcPortX, src.outY, srcPortZ],
+            [srcPortX, src.outY, srcRouteZ],
+            [srcPortX, outTravelY, srcRouteZ],
             [srcRightX, outTravelY, srcRouteZ],
             [srcRightX, shaftApproachY, srcRouteZ],
             [liftPos.x, shaftApproachY, srcRouteZ],
@@ -1640,7 +1760,6 @@ export function planFactoryBlueprint(
             [dropX, inTravelY, dstRouteZ],
             [dropX, dst.inY, dstRouteZ],
             [dropX, dst.inY, dstPortZ],
-            [dst.inX, dst.inY, dstPortZ],
           ],
           { ...metaBase, floorIndex: dst.floorIndex }
         );
@@ -1830,7 +1949,6 @@ export function planFactoryBlueprint(
             [dropX, inTravelY, routeZ0],
             [dropX, dst.inY, routeZ0],
             [dropX, dst.inY, dstPortZ],
-            [dst.inX, dst.inY, dstPortZ],
           ],
           { ...metaBase, floorIndex: 0 }
         );
@@ -1873,7 +1991,6 @@ export function planFactoryBlueprint(
             [dropX, inTravelY, dstRouteZ],
             [dropX, dst.inY, dstRouteZ],
             [dropX, dst.inY, dstPortZ],
-            [dst.inX, dst.inY, dstPortZ],
           ],
           { ...metaBase, floorIndex: dst.floorIndex }
         );
@@ -2544,7 +2661,8 @@ export async function buildFullFactorySbpBinary(
   plan.powerPoles.forEach((p, idx) => {
     const instName = `FF_Pole_${idx}`;
     poleInstanceNames.push(instName);
-    objects.push(makeEntity(POWER_POLE_TYPE_PATH, instName, cx(p.x), cy(p.y), cz(p.z + 1)));
+    const polePath = POWER_POLE_TYPE_PATHS[p.mk] || POWER_POLE_TYPE_PATHS[1];
+    objects.push(makeEntity(polePath, instName, cx(p.x), cy(p.y), cz(p.z + 1)));
   });
 
   plan.powerWires.forEach((w, idx) => {
