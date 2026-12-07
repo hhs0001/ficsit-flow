@@ -29,6 +29,7 @@ interface PlannerState {
   /** Latest solve results per factoryId (ephemeral, recomputed on load) */
   solveResults: Record<string, SolveResult>;
   expandedNodeIds: string[];
+  canvasMode: '2d' | '3d';
   layerFilter: LayerFilter;
   flowDirection: 'RIGHT' | 'DOWN';
   highlightedItemId: string | null;
@@ -42,6 +43,7 @@ interface PlannerState {
   setLocale: (locale: Locale) => void;
   setActiveTab: (tab: ActiveTab) => void;
   setQuickAddOpen: (open: boolean, kind?: QuickAddKind) => void;
+  setCanvasMode: (mode: '2d' | '3d') => void;
   setMobileSidebarOpen: (open: boolean) => void;
   undo: () => void;
   redo: () => void;
@@ -187,6 +189,7 @@ export const usePlannerStore = create<PlannerState>()(
         'EXTNODE:Desc_Water_C',
         'Power_Build_GeneratorCoal_C_Desc_Coal_C',
       ],
+      canvasMode: '2d',
       layerFilter: 'all',
       flowDirection: 'RIGHT',
       highlightedItemId: null,
@@ -203,6 +206,7 @@ export const usePlannerStore = create<PlannerState>()(
           quickAddOpen,
           quickAddKind: kind ?? s.quickAddKind,
         })),
+      setCanvasMode: (canvasMode) => set({ canvasMode }),
       setMobileSidebarOpen: (mobileSidebarOpen) => set({ mobileSidebarOpen }),
 
       undo: () =>

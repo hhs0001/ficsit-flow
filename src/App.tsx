@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { solveFactory } from './engine/solver';
 import { usePlannerStore } from './store/usePlannerStore';
 import { TopBar } from './components/TopBar';
@@ -11,9 +11,13 @@ import { FootprintBomPanel } from './components/FootprintBomPanel';
 import { ComparePanel } from './components/ComparePanel';
 import { QuickAddModal } from './components/QuickAddModal';
 
+const Factory3DView = lazy(() => import('./components/Factory3DView'));
+
 export const App: React.FC = () => {
   const {
     activeTab,
+    canvasMode,
+    setCanvasMode,
     profile,
     factories,
     activeFactoryId,
@@ -98,7 +102,22 @@ export const App: React.FC = () => {
         {activeTab === 'diagram' && (
           <>
             <LeftSidebar solveResult={activeSolveResult} solving={solving} />
-            <HybridCanvas solveResult={activeSolveResult} />
+            {canvasMode === '3d' ? (
+              <Suspense
+                fallback={
+                  <div className="flex-1 blueprint-grid flex items-center justify-center text-xs font-mono text-sky-300">
+                    Carregando cena 3D WebGL...
+                  </div>
+                }
+              >
+                <Factory3DView
+                  solveResult={activeSolveResult}
+                  onSwitchTo2D={() => setCanvasMode('2d')}
+                />
+              </Suspense>
+            ) : (
+              <HybridCanvas solveResult={activeSolveResult} />
+            )}
           </>
         )}
         {activeTab === 'site' && <SitePlannerPanel />}

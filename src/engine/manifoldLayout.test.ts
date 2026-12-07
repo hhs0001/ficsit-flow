@@ -5,6 +5,7 @@ import { buildManifoldLayout, computeOptimalRowPartition } from './manifoldLayou
 import { calculateFactoryFootprintAndBom } from './footprint';
 import { computeMacroLayout } from './macroLayout';
 import { routeCrossSectionBelts } from './crossSectionRouter';
+import { buildScene3DData } from './scene3dLayout';
 import { generateBuildGuideSteps } from './buildGuide';
 import type { FactoryConfig } from '../types/game';
 
@@ -205,5 +206,13 @@ describe('Smart Manifold Layout & Footprint Engine', () => {
     const splitters = routed.junctions.filter((j) => j.kind === 'splitter');
     expect(splitters.some((j) => j.itemId === 'Desc_IronIngot_C')).toBe(true);
     expect(splitters.some((j) => j.itemId === 'Desc_IronRod_C')).toBe(true);
+
+    // 3D Scene Layout builds all 12 physical machines + zones + conduits with 8m-snapped foundation bounds
+    const scene3d = buildScene3DData(solved, macro, mfs, routed, {}, profile, 'pt-BR');
+    expect(scene3d.machines).toHaveLength(12);
+    expect(scene3d.conduits.length).toBeGreaterThan(15);
+    expect(scene3d.junctions.length).toBeGreaterThan(4);
+    expect(Math.abs(scene3d.bounds.minX % 8)).toBe(0);
+    expect(Math.abs(scene3d.bounds.maxX % 8)).toBe(0);
   });
 });

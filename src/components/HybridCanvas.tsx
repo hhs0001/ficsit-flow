@@ -249,6 +249,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
     factories,
     activeFactoryId,
     expandedNodeIds,
+    setCanvasMode,
     toggleNodeExpanded,
     setExpandedNodeIds,
     layerFilter,
@@ -637,6 +638,21 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
         {/* Non-overlapping Floating Top Bar (Left Controls + Right Zoom/Export) */}
         <div className="absolute top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
           <div className="pointer-events-auto flex flex-wrap items-center gap-1 bg-[#0e1520]/95 backdrop-blur-md border border-slate-700/80 rounded-lg p-1 shadow-xl">
+          <span className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+            <Layers className="w-3.5 h-3.5" />
+            <span>2D</span>
+          </span>
+          <button
+            onClick={() => setCanvasMode('3d')}
+            title={isPt ? 'Abrir visualizador 3D interativo da fábrica' : 'Switch to interactive 3D factory visualizer'}
+            className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-mono font-bold bg-sky-500/15 hover:bg-sky-500/30 text-sky-200 border border-sky-400/45 cursor-pointer transition-colors"
+          >
+            <Box className="w-3.5 h-3.5 text-sky-300" />
+            <span>3D</span>
+          </button>
+
+          <div className="h-4 w-px bg-slate-700 mx-0.5" />
+
           {(
             [
               { id: 'all', label: isPt ? 'Tudo' : 'All', icon: <Layers className="w-3.5 h-3.5" /> },
