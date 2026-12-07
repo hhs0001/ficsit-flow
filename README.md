@@ -40,6 +40,9 @@ npm test
 npm run build
 ```
 
-## License
+## License & Attribution
 
 MIT — see [LICENSE](./LICENSE).
+
+- World resource node coordinates (`src/data/world-nodes.json`) derived from MIT-licensed community extractions ([Hirashi3630/satisfactory_node_heatmap](https://github.com/Hirashi3630/satisfactory_node_heatmap) & [rockfactory/satisfactory-logistics](https://github.com/rockfactory/satisfactory-logistics)).
+- Satisfactory game data and map artwork are the property of Coffee Stain Studios, used for community planning reference.

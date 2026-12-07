@@ -5,6 +5,7 @@ import {
   evaluateCandidateSites,
   evaluateLegTransport,
 } from './sitePlanner';
+import { findBestWorldSpotsForFactory, WORLD_NODES } from '../data/worldMapData';
 import { solveFactory } from './solver';
 import type { FactoryConfig, FactorySitePlan } from '../types/game';
 
@@ -138,5 +139,25 @@ describe('Factory Site & Transport Planner + 1.0/1.1 Mechanics', () => {
     // Variable power peak (Particle Accelerator) computed and >= average consumption
     expect(res.peakPowerConsumptionMW).toBeGreaterThan(res.totalPowerConsumptionMW);
     expect(res.recommendedBatteries).toBeGreaterThan(0);
+  });
+
+  it('loads all 625 real Satisfactory 1.0/1.1 world nodes and finds top 3 real map spots for Iron + Coal', () => {
+    expect(WORLD_NODES.length).toBe(625);
+    expect(WORLD_NODES.filter((n) => n.itemId === 'Desc_OreIron_C').length).toBe(127);
+    expect(WORLD_NODES.filter((n) => n.itemId === 'Desc_Coal_C').length).toBe(62);
+
+    const profile = { ...createProfileForPhase(2), maxBeltMk: 2 as const, maxMinerMk: 2 as const };
+    const spots = findBestWorldSpotsForFactory(
+      [
+        { itemId: 'Desc_OreIron_C', ratePerMin: 240 },
+        { itemId: 'Desc_Coal_C', ratePerMin: 240 },
+      ],
+      profile,
+      'pt-BR',
+      3
+    );
+    expect(spots).toHaveLength(3);
+    expect(spots[0].selectedNodes.length).toBeGreaterThanOrEqual(2);
+    expect(spots[0].maxDistanceMeters).toBeLessThan(1200);
   });
 });

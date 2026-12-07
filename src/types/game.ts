@@ -168,16 +168,23 @@ export type TransportMode = 'auto' | 'belt' | 'tractor' | 'truck' | 'train' | 'd
 
 export interface SiteClusterNode {
   id: string;
+  /** Optional reference to a real Satisfactory world node ID in world-nodes.json */
+  worldNodeId?: string;
   itemId: string;
   label: string;
-  /** X position in real meters on the 2D site planner grid */
+  purity?: NodePurity;
+  /** X position in real meters on the Satisfactory world map (-3247..4253) */
   xMeters: number;
-  /** Y position in real meters on the 2D site planner grid */
+  /** Y position in real meters on the Satisfactory world map (-3750..3750) */
   yMeters: number;
+  /** Real Z altitude in meters from the game world */
+  zMeters?: number;
   /** Elevation difference in meters relative to factory (for pipe headlift calculation) */
   elevationMeters?: number;
   /** Rate per minute (overrides or supplements solveResult rate if manually created) */
   ratePerMin?: number;
+  /** Clock % if selected from real world node */
+  clockPercent?: number;
   /** Preferred transport mode for this cluster -> factory leg */
   transportMode: TransportMode;
 }
