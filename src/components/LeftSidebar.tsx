@@ -31,6 +31,7 @@ import { ItemIcon } from './GameIcon';
 import type {
   CustomResourceNodeGroup,
   NodePurity,
+  OilByproductMode,
   OptimizeObjective,
   ResourceLimit,
   SolveResult,
@@ -41,12 +42,72 @@ interface LeftSidebarProps {
   solving: boolean;
 }
 
-const QUICK_ORE_PRESETS: { itemId: string; labelPt: string; labelEn: string }[] = [
+const QUICK_ORE_PRESETS: { itemId: string; labelPt: string; labelEn: string; minTier?: number }[] = [
   { itemId: 'Desc_OreIron_C', labelPt: 'Ferro', labelEn: 'Iron' },
   { itemId: 'Desc_Coal_C', labelPt: 'Carvão', labelEn: 'Coal' },
   { itemId: 'Desc_OreCopper_C', labelPt: 'Cobre', labelEn: 'Copper' },
   { itemId: 'Desc_Stone_C', labelPt: 'Calcário', labelEn: 'Limestone' },
   { itemId: 'Desc_Water_C', labelPt: 'Água', labelEn: 'Water' },
+  { itemId: 'Desc_LiquidOil_C', labelPt: 'Petróleo', labelEn: 'Oil', minTier: 5 },
+];
+
+const OIL_CHAIN_ITEM_IDS = new Set([
+  'Desc_LiquidOil_C',
+  'Desc_Plastic_C',
+  'Desc_Rubber_C',
+  'Desc_HeavyOilResidue_C',
+  'Desc_PolymerResin_C',
+  'Desc_LiquidFuel_C',
+  'Desc_LiquidTurboFuel_C',
+  'Desc_PetroleumCoke_C',
+  'Desc_Fuel_C',
+  'Desc_PackagedOilResidue_C',
+]);
+
+const OIL_MODE_OPTIONS: {
+  mode: OilByproductMode;
+  labelPt: string;
+  labelEn: string;
+  descPt: string;
+  descEn: string;
+  span2?: boolean;
+}[] = [
+  {
+    mode: 'allow',
+    labelPt: 'Livre',
+    labelEn: 'Allow',
+    descPt: 'Permite sobrar resíduo pesado ou resina (cuidado: líquido parado trava refinarias!).',
+    descEn: 'Allows leftover Heavy Oil Residue or Resin (warning: liquid residue deadlocks Refineries!).',
+  },
+  {
+    mode: 'fuel-power',
+    labelPt: '🔥 Fuel → MW',
+    labelEn: '🔥 Fuel → MW',
+    descPt: 'Converte 100% do Resíduo Pesado em Combustível Residual e queima em Geradores (+MW, 0 líquido parado).',
+    descEn: 'Converts 100% Heavy Oil Residue into Residual Fuel and burns it in Fuel Generators (+MW, 0 fluid deadlock).',
+  },
+  {
+    mode: 'coke-sink',
+    labelPt: '🪨 Virar Coque',
+    labelEn: '🪨 Coke (Sink)',
+    descPt: 'Converte 100% do Resíduo Pesado em Coque de Petróleo sólido (pronto p/ AWESOME Sink ou Aço).',
+    descEn: 'Converts 100% Heavy Oil Residue into solid Petroleum Coke (AWESOME Sinkable or for Steel).',
+  },
+  {
+    mode: 'coke-power',
+    labelPt: '⚡ Coque → MW',
+    labelEn: '⚡ Coke → MW',
+    descPt: 'Converte 100% do Resíduo Pesado em Coque e queima em Geradores a Carvão (+MW, 0 resíduo e 0 coque sobrando).',
+    descEn: 'Converts 100% Heavy Oil Residue into Coke and burns it in Coal Generators (+MW, 0 leftover residue/coke).',
+  },
+  {
+    mode: 'recycle-all',
+    labelPt: '♻️ Loop Total (0 Resíduo + 0 Resina)',
+    labelEn: '♻️ Zero Residue + Zero Resin',
+    descPt: 'Consome 100% do Resíduo Pesado (+MW) e reaproveita 100% da Resina Polimérica com Água em Plástico/Borracha.',
+    descEn: 'Consumes 100% Heavy Oil Residue (+MW) and recycles 100% Polymer Resin with Water into Plastic/Rubber.',
+    span2: true,
+  },
 ];
 
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }) => {
@@ -167,6 +228,27 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
   const hasNuclearTarget = activeFactory.targets.some(
     (tg) => tg.kind === 'power' && tg.powerRecipeId?.includes('Nuclear')
   );
+
+  const activeOilMode: OilByproductMode = activeFactory.oilByproductMode ?? 'allow';
+  const hasLiquidDeadlock = Boolean(
+    solveResult?.warnings.some((w) => w.code === 'FLUID_BYPRODUCT_DEADLOCK')
+  );
+  const hasOilChain =
+    profile.maxTier >= 5 &&
+    (activeOilMode !== 'allow' ||
+      Boolean(activeFactory.consumePolymerResin) ||
+      hasLiquidDeadlock ||
+      activeFactory.targets.some(
+        (tg) =>
+          OIL_CHAIN_ITEM_IDS.has(tg.itemId) ||
+          Boolean(tg.powerRecipeId?.includes('Fuel') || tg.powerRecipeId?.includes('PetroleumCoke'))
+      ) ||
+      activeFactory.resourceLimits.some((rl) => OIL_CHAIN_ITEM_IDS.has(rl.itemId)) ||
+      activeFactory.externalInputs.some((ex) => OIL_CHAIN_ITEM_IDS.has(ex.itemId)) ||
+      Boolean(
+        solveResult?.rawResources.some((r) => OIL_CHAIN_ITEM_IDS.has(r.itemId)) ||
+          solveResult?.byproducts.some((b) => OIL_CHAIN_ITEM_IDS.has(b.itemId))
+      ));
 
   return (
     <>
@@ -365,7 +447,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
 
           {/* 1-click quick ore pills so adding Ferro / Carvão / Cobre takes 1 click */}
           <div className="flex flex-wrap gap-1 mb-2">
-            {QUICK_ORE_PRESETS.map((ore) => {
+            {QUICK_ORE_PRESETS.filter((ore) => !ore.minTier || profile.maxTier >= ore.minTier).map((ore) => {
               const has = activeFactory.resourceLimits.some((r) => r.itemId === ore.itemId);
               return (
                 <button
@@ -775,6 +857,77 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
             />
           </label>
 
+          {hasOilChain && (
+            <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10.5px] font-mono font-semibold uppercase tracking-wider text-amber-300">
+                  🛢️ {isPt ? 'Resíduos de Petróleo' : 'Oil Residue Control'}
+                </span>
+                {hasLiquidDeadlock ? (
+                  <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/50 text-[9px] font-mono font-bold text-rose-300">
+                    {isPt ? 'TRAVA LÍQUIDA!' : 'FLUID LOCK!'}
+                  </span>
+                ) : activeOilMode !== 'allow' ? (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[9px] font-mono font-bold text-emerald-300">
+                    {isPt ? '✓ 0 RESÍDUO' : '✓ 0 RESIDUE'}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="grid grid-cols-2 gap-1">
+                {OIL_MODE_OPTIONS.map((opt) => {
+                  const active = activeOilMode === opt.mode;
+                  return (
+                    <button
+                      key={opt.mode}
+                      type="button"
+                      title={isPt ? opt.descPt : opt.descEn}
+                      onClick={() =>
+                        updateActiveFactory((f) => ({ ...f, oilByproductMode: opt.mode }))
+                      }
+                      className={`${opt.span2 ? 'col-span-2' : ''} px-2 py-1.5 rounded text-[10px] font-mono font-semibold border transition-colors cursor-pointer ${
+                        active
+                          ? opt.mode === 'allow'
+                            ? 'bg-slate-800 border-slate-500 text-slate-100'
+                            : 'bg-emerald-500/20 border-emerald-500/60 text-emerald-200'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                      }`}
+                    >
+                      {isPt ? opt.labelPt : opt.labelEn}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p className="text-[10px] leading-snug text-slate-400">
+                {isPt
+                  ? OIL_MODE_OPTIONS.find((o) => o.mode === activeOilMode)?.descPt
+                  : OIL_MODE_OPTIONS.find((o) => o.mode === activeOilMode)?.descEn}
+              </p>
+
+              {activeOilMode !== 'recycle-all' && (
+                <label className="flex items-center justify-between gap-2 text-[11px] text-sky-200 cursor-pointer pt-1 border-t border-slate-800/80">
+                  <span>
+                    {isPt
+                      ? '♻️ Reaproveitar Resina Polimérica'
+                      : '♻️ Recycle Polymer Resin (+Water)'}
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(activeFactory.consumePolymerResin)}
+                    onChange={(e) =>
+                      updateActiveFactory((f) => ({
+                        ...f,
+                        consumePolymerResin: e.target.checked,
+                      }))
+                    }
+                    className="accent-sky-400 w-3.5 h-3.5"
+                  />
+                </label>
+              )}
+            </div>
+          )}
+
           {(hasNuclearTarget || profile.maxTier >= 8) && (
             <label className="flex items-center justify-between gap-2 text-xs text-emerald-300 cursor-pointer">
               <span>{isPt ? '☢️ Lixo Nuclear Zero (Reprocessar)' : '☢️ Zero Nuclear Waste (Reprocess)'}</span>
@@ -948,25 +1101,75 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ solveResult, solving }
                 <h4 className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
                   {isPt ? 'Alertas de Engenharia' : 'Engineering Alerts'}
                 </h4>
-                {solveResult.warnings.map((w, idx) => (
-                  <div
-                    key={`${w.code}-${idx}`}
-                    onMouseEnter={() => setHighlightedItemId(w.itemId)}
-                    onMouseLeave={() => setHighlightedItemId(null)}
-                    className={`p-2 rounded-md border text-[11px] leading-snug flex items-start gap-2 ${
-                      w.severity === 'warn'
-                        ? 'bg-amber-950/35 border-amber-500/40 text-amber-200'
-                        : 'bg-sky-950/35 border-sky-500/30 text-sky-200'
-                    }`}
-                  >
-                    {w.severity === 'warn' ? (
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
-                    ) : (
-                      <Info className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
-                    )}
-                    <span>{t(w.message, locale)}</span>
-                  </div>
-                ))}
+                {solveResult.warnings.map((w, idx) => {
+                  const isDeadlock = w.code === 'FLUID_BYPRODUCT_DEADLOCK';
+                  return (
+                    <div
+                      key={`${w.code}-${idx}`}
+                      onMouseEnter={() => setHighlightedItemId(w.itemId)}
+                      onMouseLeave={() => setHighlightedItemId(null)}
+                      className={`p-2 rounded-md border text-[11px] leading-snug space-y-2 ${
+                        isDeadlock
+                          ? 'bg-rose-950/45 border-rose-500/50 text-rose-100'
+                          : w.severity === 'warn'
+                          ? 'bg-amber-950/35 border-amber-500/40 text-amber-200'
+                          : 'bg-sky-950/35 border-sky-500/30 text-sky-200'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2">
+                        {isDeadlock ? (
+                          <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                        ) : w.severity === 'warn' ? (
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                        ) : (
+                          <Info className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
+                        )}
+                        <span>{t(w.message, locale)}</span>
+                      </div>
+
+                      {isDeadlock && profile.maxTier >= 5 && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateActiveFactory((f) => ({ ...f, oilByproductMode: 'fuel-power' }))
+                            }
+                            className="px-2 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-500/50 text-[10px] font-mono font-semibold text-emerald-200 cursor-pointer"
+                          >
+                            {isPt ? '🔥 Virar Energia (+MW)' : '🔥 Burn as Fuel (+MW)'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateActiveFactory((f) => ({ ...f, oilByproductMode: 'coke-sink' }))
+                            }
+                            className="px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/50 text-[10px] font-mono font-semibold text-amber-200 cursor-pointer"
+                          >
+                            {isPt ? '🪨 Virar Coque (Sink)' : '🪨 Make Coke (Sink)'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateActiveFactory((f) => ({ ...f, oilByproductMode: 'coke-power' }))
+                            }
+                            className="px-2 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-500/50 text-[10px] font-mono font-semibold text-sky-200 cursor-pointer"
+                          >
+                            {isPt ? '⚡ Coque → MW' : '⚡ Coke → MW'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateActiveFactory((f) => ({ ...f, oilByproductMode: 'recycle-all' }))
+                            }
+                            className="px-2 py-1 rounded bg-purple-500/20 hover:bg-purple-500/35 border border-purple-500/50 text-[10px] font-mono font-semibold text-purple-200 cursor-pointer"
+                          >
+                            {isPt ? '♻️ Loop Total' : '♻️ Recycle All'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>

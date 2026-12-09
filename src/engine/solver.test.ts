@@ -219,4 +219,79 @@ describe('HiGHS Production Solver', () => {
     expect(shardOpt!.totalShardsUsed).toBeLessThanOrEqual(4);
     expect(shardOpt!.optimized.totalMachines).toBeLessThan(shardOpt!.baseline.totalMachines);
   });
+
+  it('handles Oil & Heavy Oil Residue across allow, fuel-power, coke-sink, coke-power, and recycle-all modes', async () => {
+    const profile = createProfileForPhase(3); // Tier 5/6 unlocked (Refinery, Fuel Gen, Residual Fuel, Petroleum Coke)
+    const oilLimit = {
+      itemId: 'Desc_LiquidOil_C',
+      maxPerMin: 180,
+      customNodes: [
+        { id: 'oil-n', count: 1, purity: 'normal' as const, minerMk: 1 as const, clockPercent: 100 },
+        { id: 'oil-i', count: 1, purity: 'impure' as const, minerMk: 1 as const, clockPercent: 100 },
+      ],
+    };
+
+    // Scenario A: User's exact Fábrica 6 (180 m³/m Oil -> Plastic MAX + Petroleum Coke MAX)
+    const fabrica6Base = {
+      targets: [
+        { id: 't1', kind: 'item' as const, itemId: 'Desc_Plastic_C', mode: 'maximize' as const, ratePerMin: 1 },
+        { id: 't2', kind: 'item' as const, itemId: 'Desc_PetroleumCoke_C', mode: 'maximize' as const, ratePerMin: 1 },
+      ],
+      resourceLimits: [oilLimit],
+    };
+
+    // 1) 'allow' leaves 20 m³/min Heavy Oil Residue + emits FLUID_BYPRODUCT_DEADLOCK warning
+    const resAllow = await solveFactory(baseConfig({ ...fabrica6Base, oilByproductMode: 'allow' }), profile);
+    expect(resAllow.status).toBe('optimal');
+    const horAllow = resAllow.byproducts.find((b) => b.itemId === 'Desc_HeavyOilResidue_C');
+    expect(horAllow?.ratePerMin).toBeCloseTo(20, 1);
+    expect(resAllow.warnings.some((w) => w.code === 'FLUID_BYPRODUCT_DEADLOCK')).toBe(true);
+
+    // 2) 'fuel-power' converts the leftover 20 m³/min HOR into Residual Fuel & burns it in Fuel Generators (+166.7 MW, 0 HOR!)
+    const resFuel = await solveFactory(baseConfig({ ...fabrica6Base, oilByproductMode: 'fuel-power' }), profile);
+    expect(resFuel.status).toBe('optimal');
+    expect(resFuel.byproducts.filter((b) => b.itemId === 'Desc_HeavyOilResidue_C')).toHaveLength(0);
+    expect(resFuel.warnings.some((w) => w.code === 'FLUID_BYPRODUCT_DEADLOCK')).toBe(false);
+    expect(resFuel.totalPowerProductionMW).toBeCloseTo(166.67, 0);
+    expect(resFuel.finalOutputs.find((o) => o.itemId === 'Desc_Plastic_C')?.ratePerMin).toBeCloseTo(120, 1);
+    expect(resFuel.finalOutputs.find((o) => o.itemId === 'Desc_PetroleumCoke_C')?.ratePerMin).toBeCloseTo(120, 1);
+
+    // 3) 'coke-sink' converts 100% HOR into solid Petroleum Coke (180/min total, 0 liquid deadlock!)
+    const resCoke = await solveFactory(baseConfig({ ...fabrica6Base, oilByproductMode: 'coke-sink' }), profile);
+    expect(resCoke.status).toBe('optimal');
+    expect(resCoke.byproducts.filter((b) => b.itemId === 'Desc_HeavyOilResidue_C')).toHaveLength(0);
+    expect(resCoke.warnings.some((w) => w.code === 'FLUID_BYPRODUCT_DEADLOCK')).toBe(false);
+    const extraCoke = resCoke.byproducts.find((b) => b.itemId === 'Desc_PetroleumCoke_C')?.ratePerMin ?? 0;
+    expect(extraCoke).toBeCloseTo(60, 1);
+
+    // 4) 'coke-power' burns all leftover Coke in Coal Generators (+180 MW, 0 HOR, 0 extra Coke!)
+    const resCokePow = await solveFactory(baseConfig({ ...fabrica6Base, oilByproductMode: 'coke-power' }), profile);
+    expect(resCokePow.status).toBe('optimal');
+    expect(resCokePow.byproducts.filter((b) => b.itemId === 'Desc_HeavyOilResidue_C')).toHaveLength(0);
+    expect(resCokePow.byproducts.filter((b) => b.itemId === 'Desc_PetroleumCoke_C')).toHaveLength(0);
+    expect(resCokePow.warnings.some((w) => w.code === 'FLUID_BYPRODUCT_DEADLOCK')).toBe(false);
+    expect(resCokePow.totalPowerProductionMW).toBeCloseTo(180, 1);
+
+    // 5) 'recycle-all' on Fuel Power (1000 MW) eliminates 100% Polymer Resin via Residual Plastic/Rubber!
+    const resRecycle = await solveFactory(
+      baseConfig({
+        targets: [
+          {
+            id: 'tp',
+            kind: 'power',
+            itemId: 'Desc_LiquidFuel_C',
+            powerRecipeId: 'Power_Build_GeneratorFuel_C_Desc_LiquidFuel_C',
+            mode: 'exact',
+            ratePerMin: 1000,
+          },
+        ],
+        oilByproductMode: 'recycle-all',
+      }),
+      profile
+    );
+    expect(resRecycle.status).toBe('optimal');
+    expect(resRecycle.totalPowerProductionMW).toBeCloseTo(1000, 1);
+    expect(resRecycle.byproducts.filter((b) => b.itemId === 'Desc_PolymerResin_C')).toHaveLength(0);
+    expect(resRecycle.warnings.some((w) => w.code === 'FLUID_BYPRODUCT_DEADLOCK')).toBe(false);
+  });
 });

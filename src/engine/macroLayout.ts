@@ -30,8 +30,8 @@ const elk = new ELK();
 
 const COMPACT_NODE_W = 296;
 const COMPACT_NODE_H = 128;
-const TERMINAL_NODE_W = 208;
-const TERMINAL_NODE_H = 72;
+const TERMINAL_NODE_W = 236;
+const TERMINAL_NODE_H = 74;
 
 /**
  * Computes a clean orthogonal layered layout (left -> right or top -> bottom)

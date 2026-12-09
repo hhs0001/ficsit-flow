@@ -1449,15 +1449,22 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                   ? solveResult.byproducts.find((b) => b.itemId === n.itemId)?.ratePerMin ?? 0
                   : solveResult.finalOutputs.find((o) => o.itemId === n.itemId)?.ratePerMin ?? 0;
 
+                const isLiquidByprod = isByprod && item?.form !== 'solid';
                 const borderCol = isHighlighted
                   ? '#f59e0b'
                   : n.kind === 'ext'
                   ? '#10b981'
                   : isRaw
                   ? '#38bdf8'
+                  : isLiquidByprod
+                  ? '#f43f5e'
                   : isByprod
                   ? '#a855f7'
                   : '#f59e0b';
+
+                const fullItemName = t(item?.name, locale);
+                const shortItemName =
+                  fullItemName.length > 26 ? `${fullItemName.slice(0, 25)}…` : fullItemName;
 
                 return (
                   <g
@@ -1468,23 +1475,26 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                     onMouseLeave={() => setHighlightedItemId(null)}
                     className="cursor-pointer transition-opacity"
                   >
+                    <title>
+                      {fullItemName} ({formatRate(rate)} {item?.form === 'solid' ? '/min' : 'm³/min'})
+                    </title>
                     <rect
                       width={n.width}
                       height={n.height}
                       rx={10}
-                      fill="#0f1722"
+                      fill={isLiquidByprod ? '#1c0f16' : '#0f1722'}
                       stroke={borderCol}
-                      strokeWidth={isHighlighted ? 2 : 1.3}
+                      strokeWidth={isHighlighted ? 2 : isLiquidByprod ? 1.8 : 1.3}
                     />
                     <rect width={5} height={n.height} rx={2} fill={borderCol} />
-                    {n.itemId && <ItemGlyph itemId={n.itemId} x={14} y={24} size={22} />}
+                    {n.itemId && <ItemGlyph itemId={n.itemId} x={14} y={25} size={22} />}
                     <text
                       x={42}
                       y={20}
-                      fill="#94a3b8"
+                      fill={isLiquidByprod ? '#fda4af' : '#94a3b8'}
                       fontSize={9}
                       fontFamily="JetBrains Mono, monospace"
-                      fontWeight={600}
+                      fontWeight={700}
                     >
                       {n.kind === 'ext'
                         ? isPt
@@ -1494,20 +1504,24 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({ solveResult }) => {
                         ? isPt
                           ? 'EXTRAÇÃO BRUTA'
                           : 'RAW EXTRACTION'
+                        : isLiquidByprod
+                        ? isPt
+                          ? '⚠ LÍQUIDO PARADO (TRAVA!)'
+                          : '⚠ FLUID DEADLOCK!'
                         : isByprod
                         ? isPt
-                          ? 'SUBPRODUTO'
-                          : 'BYPRODUCT'
+                          ? 'SUBPRODUTO → SINK'
+                          : 'BYPRODUCT → SINK'
                         : isPt
                         ? 'PRODUTO FINAL'
                         : 'FINAL OUTPUT'}
                     </text>
-                    <text x={42} y={38} fill="#f8fafc" fontSize={12} fontWeight={600}>
-                      {t(item?.name, locale).slice(0, 18)}
+                    <text x={42} y={39} fill="#f8fafc" fontSize={11.5} fontWeight={600}>
+                      {shortItemName}
                     </text>
                     <text
                       x={42}
-                      y={55}
+                      y={57}
                       fill={borderCol}
                       fontSize={11}
                       fontFamily="JetBrains Mono, monospace"

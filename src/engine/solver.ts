@@ -182,12 +182,29 @@ export async function solveFactory(
 
   const highs = highsOverride ?? (await getHighs());
 
-  // 1. Gather allowed recipes (plus explicitly requested power recipes)
+  // 1. Gather allowed recipes (plus explicitly requested power recipes & oil-residue disposal generators!)
+  const oilMode = config.oilByproductMode ?? 'allow';
   const requestedPowerRecipes = new Set(
     config.targets
       .filter((tg) => tg.kind === 'power' && tg.powerRecipeId)
       .map((tg) => tg.powerRecipeId!)
   );
+
+  // Auto-enable residue-burning power generators when the user selects an oil-to-power disposal mode!
+  if (profile.maxTier >= 5) {
+    if (oilMode === 'fuel-power' || oilMode === 'recycle-all') {
+      requestedPowerRecipes.add('Power_Build_GeneratorFuel_C_Desc_LiquidFuel_C');
+      if (
+        profile.unlockedAlternates.some((id) =>
+          id.includes('Turbofuel') || id.includes('TurboHeavyFuel') || id.includes('TurboBlendFuel')
+        )
+      ) {
+        requestedPowerRecipes.add('Power_Build_GeneratorFuel_C_Desc_LiquidTurboFuel_C');
+      }
+    } else if (oilMode === 'coke-power') {
+      requestedPowerRecipes.add('Power_Build_GeneratorCoal_C_Desc_PetroleumCoke_C');
+    }
+  }
 
   const allowedRecipes: GameRecipe[] = Object.values(gameData.recipes).filter((r) => {
     if (r.isPowerRecipe) {
@@ -383,6 +400,36 @@ export async function solveFactory(
         lines.push(` c${cIdx++}: 1 ${surVar.get(nucId)} = 0`);
       }
     }
+  }
+
+  // Oil & Petrochemical Byproduct Disposal constraints (prevents liquid deadlock in Refineries!)
+  const targetedItemIds = new Set(
+    config.targets.filter((tg) => tg.kind === 'item').map((tg) => tg.itemId)
+  );
+  if (oilMode !== 'allow') {
+    const zeroSurplusIds: string[] = [
+      'Desc_HeavyOilResidue_C',
+      'Desc_LiquidFuel_C',
+      'Desc_LiquidTurboFuel_C',
+      'Desc_PackagedOilResidue_C',
+      'Desc_Fuel_C',
+    ];
+    if (oilMode === 'fuel-power' || oilMode === 'coke-power' || oilMode === 'recycle-all') {
+      // Force leftover residue into Fuel/Coal Power (never dump as unused Petroleum Coke surplus!)
+      zeroSurplusIds.push('Desc_PetroleumCoke_C');
+    }
+    if (oilMode === 'recycle-all') {
+      zeroSurplusIds.push('Desc_PolymerResin_C');
+    }
+    for (const id of zeroSurplusIds) {
+      // Allow meeting explicit user target for that item; only force UNUSED surplus above target = 0!
+      if (surVar.has(id) && !(id === 'Desc_HeavyOilResidue_C' && targetedItemIds.has(id))) {
+        lines.push(` c${cIdx++}: 1 ${surVar.get(id)} = 0`);
+      }
+    }
+  }
+  if (config.consumePolymerResin && surVar.has('Desc_PolymerResin_C') && !targetedItemIds.has('Desc_PolymerResin_C')) {
+    lines.push(` c${cIdx++}: 1 ${surVar.get('Desc_PolymerResin_C')} = 0`);
   }
 
   // Bounds
@@ -912,8 +959,24 @@ export async function solveFactory(
     }
   }
 
-  // 5. Fluid Pitfall Detector (Sloshing, VIP Junction, Pipe Split)
+  // 5. Fluid Pitfall Detector (Sloshing, VIP Junction, Pipe Split, Unconsumed Liquid Byproduct Deadlock!)
   const warnings: FluidWarning[] = [];
+  for (const bp of byproducts) {
+    const it = gameData.items[bp.itemId];
+    if (it && it.form !== 'solid' && bp.ratePerMin > 1e-3) {
+      warnings.push({
+        severity: 'warn',
+        code: 'FLUID_BYPRODUCT_DEADLOCK',
+        nodeId: `BYPROD:${bp.itemId}`,
+        itemId: bp.itemId,
+        message: {
+          en: `${it.name.en} (${bp.ratePerMin.toFixed(1)} m³/min) is an unconsumed fluid byproduct! Fluids cannot enter the AWESOME Sink and will deadlock your Refineries — choose an Oil Residue disposal mode (Fuel Power, Petroleum Coke, or Recycle).`,
+          'pt-BR': `${it.name['pt-BR']} (${bp.ratePerMin.toFixed(1)} m³/min) é um subproduto líquido parado! Líquidos não entram no AWESOME Sink e travam as Refinarias — escolha um destino de resíduo (Energia a Combustível, Coque de Petróleo ou Loop Total).`,
+        },
+      });
+    }
+  }
+
   const rawFluidSet = new Set(
     rawResources
       .filter((r) => gameData.items[r.itemId]?.form !== 'solid')

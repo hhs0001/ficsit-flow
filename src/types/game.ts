@@ -197,6 +197,13 @@ export interface FactorySitePlan {
   droneFuelItemId?: string;
 }
 
+export type OilByproductMode =
+  | 'allow'
+  | 'fuel-power'
+  | 'coke-sink'
+  | 'coke-power'
+  | 'recycle-all';
+
 export interface FactoryConfig {
   id: string;
   name: string;
@@ -208,6 +215,10 @@ export interface FactoryConfig {
   autoUnderclock: boolean;
   /** When true, forces 0 leftover Uranium Waste (auto-reprocesses to Plutonium/Ficsonium!) */
   zeroNuclearWaste?: boolean;
+  /** How to consume Oil / Heavy Oil Residue byproducts so refineries never deadlock! */
+  oilByproductMode?: OilByproductMode;
+  /** When true, forces 0 leftover Polymer Resin (auto-converts with Water into Residual Plastic/Rubber!) */
+  consumePolymerResin?: boolean;
   manifoldStyle: 'manifold' | 'balancer';
   /** Per-node clock overrides (recipeId -> clockPercent) */
   clockOverrides: Record<string, number>;
@@ -264,7 +275,7 @@ export interface SolvedEdge {
 
 export interface FluidWarning {
   severity: 'warn' | 'info';
-  code: 'SLOSHING_RISK' | 'VIP_JUNCTION_NEEDED' | 'PIPE_SPLIT_REQUIRED';
+  code: 'SLOSHING_RISK' | 'VIP_JUNCTION_NEEDED' | 'PIPE_SPLIT_REQUIRED' | 'FLUID_BYPRODUCT_DEADLOCK';
   nodeId: string;
   itemId: string;
   message: LocalizedText;
